@@ -1,7 +1,8 @@
 import math
 import unittest
+from unittest.mock import MagicMock
 
-from yunzii_light import art
+from yunzii_light import art, perkey
 from yunzii_light.constants import PATTERNS, LightState
 
 
@@ -69,6 +70,31 @@ class ArtTests(unittest.TestCase):
         self.assertEqual(art.blend("#FF0000", "#0000FF", 0.0), "#FF0000")
         self.assertEqual(art.blend("#FF0000", "#0000FF", 1.0), "#0000FF")
         self.assertGreater(len(art.rounded_points(0, 0, 100, 100, 10)), 12)
+
+    def test_per_key_colors_light_the_key_that_owns_each_led(self):
+        """Regression: LED order is not reading order (V is LED 63, not 61)."""
+        # All fully lit Keys use this cap colour; unlit keys have a different one.
+        expected_cap = art.blend("#0C1420", "#FF0000", 0.4)
+        for key_index in range(len(perkey.KEYS)):
+            with self.subTest(key=perkey.KEY_NAMES[key_index]):
+                colors = perkey.paint_key(perkey.blank_colors(), key_index, (0, 255, 255))
+                canvas = MagicMock()
+                art.draw_keyboard(
+                    canvas, left=50, top=139, unit=33,
+                    state=LightState(effect=perkey.PERKEY_EFFECT),
+                    t=0.0, lit=True, key_colors=colors,
+                )
+                colored_caps = [
+                    call.args[0] for call in canvas.create_polygon.call_args_list
+                    if call.kwargs.get("fill") == expected_cap
+                ]
+                self.assertEqual(len(colored_caps), 1)
+                xs = colored_caps[0][0::2]
+                ys = colored_caps[0][1::2]
+                box = (min(xs), min(ys), max(xs), max(ys))
+                wanted_box = perkey.key_box(key_index, left=50, top=139, unit=33)
+                for got, wanted in zip(box, wanted_box):
+                    self.assertAlmostEqual(got, wanted, places=5)
 
 
 if __name__ == "__main__":

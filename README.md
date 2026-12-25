@@ -321,15 +321,16 @@ Shortcut changes use VIA dynamic-keymap commands.
 - Picture/GIF uploads and shortcut writes are covered by protocol, simulated-HID,
   and UI tests; the upstream LCD project documents still-picture upload as
   hardware-confirmed. The app never flashes firmware.
-- Per-key mapping, VialRGB framing, readback, save/discard, exact pointer
-  hit-testing, gap rejection, fast-stroke interpolation, the saved-mix library
-  entry, and stock-firmware refusal are covered by automated tests.
+- Per-key mapping, rendered LED-to-key placement for all 81 keys, VialRGB
+  framing, readback, save/discard, exact pointer hit-testing, gap rejection,
+  fast-stroke interpolation, the saved-mix library entry, and stock-firmware
+  refusal are covered by automated tests.
 - The hybrid image is compiled and statically checked; its cable-auto-USB
   behavior and per-key painting were tested by the project owner on the physical
   keyboard. The packaged app was also smoke-tested with real pointer input in
   demo mode: Paint → drag → palette → Fill all → Save → ordinary pattern →
   Saved per-key mix.
-- Automated suite: **187 tests**. The single-file executable is built with
+- Automated suite: **188 tests**. The single-file executable is built with
   PyInstaller; the build verifies the real `hidapi` backend imports before
   packaging.
 - Other YUNZII models, other firmware variants, vendor cloud features, and
@@ -367,7 +368,7 @@ Shortcut changes use VIA dynamic-keymap commands.
 
 ```powershell
 python -m pip install -r requirements-dev.txt
-python -m unittest discover -s tests -t . -v    # 187 tests
+python -m unittest discover -s tests -t . -v    # 188 tests
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
 

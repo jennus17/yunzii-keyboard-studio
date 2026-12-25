@@ -15,7 +15,7 @@ from .colorutil import hsv_to_rgb, mix_rgb
 from .constants import PATTERNS, PERKEY_EFFECT, LightState
 from .indicator_status import IndicatorState
 from .layout import KEYS
-from .perkey import KEY_PAD_TOP, KEY_PAD_X, key_box
+from .perkey import KEY_PAD_TOP, KEY_PAD_X, key_box, key_color
 
 DYN_TAG = "preview_dyn"
 
@@ -319,7 +319,10 @@ def draw_keyboard(
     active = 0
     for index, (_matrix, x, y, w, h, _label) in enumerate(KEYS):
         if key_colors is not None and lit:
-            rgb = hsv_to_rgb(*key_colors[index])
+            # key_colors is indexed by physical LED, while this loop walks the
+            # reading-order KEYS list.  Read each cap's primary emitter through
+            # the same mapping used when painting it.
+            rgb = hsv_to_rgb(*key_color(key_colors, index))
             level = max(rgb) / 255.0
         elif lit:
             rgb, level = effect_rgb(state, x + w / 2.0, y + h / 2.0, t)
