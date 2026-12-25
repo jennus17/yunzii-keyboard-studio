@@ -12,7 +12,7 @@ from typing import Any
 from . import lcd_protocol as lcdp
 from . import shortcuts as shortcut_model
 from .constants import LightState
-from .lcd_device import LcdDevice
+from .lcd_device import LcdCancelled, LcdDevice
 from .protocol import (
     DeviceUnavailable,
     HidBackendUnavailable,
@@ -141,6 +141,7 @@ class LightService:
         self._demo_state = demo_state
         self._status_key: Any = None
         self._lcd_busy = False
+        self._lcd_cancel_event: threading.Event | None = None
         self._shortcuts_busy = False
         self._demo_keymap = shortcut_model.stock_shortcuts()
 
@@ -177,21 +178,35 @@ class LightService:
     def lcd_busy(self) -> bool:
         return self._lcd_busy
 
+    def _submit_lcd(self, payload: dict[str, Any]) -> None:
+        """Queue one exclusive LCD job and remember how to cancel it."""
+        cancel = threading.Event()
+        payload["cancel_event"] = cancel
+        self._lcd_cancel_event = cancel
+        self._submit("lcd", payload)
+
+    def lcd_cancel(self) -> bool:
+        """Ask the worker to stop at the next safe boundary, without blocking."""
+        event = self._lcd_cancel_event
+        if event is None:
+            return False
+        event.set()
+        return True
+
     def lcd_sync_clock(self) -> None:
-        self._submit("lcd", {"action": "clock"})
+        self._submit_lcd({"action": "clock"})
 
     def lcd_set_page(self, page: str) -> None:
         if page not in lcdp.PAGES:
             raise KeyError(page)
-        self._submit("lcd", {"action": "page", "page": page})
+        self._submit_lcd({"action": "page", "page": page})
 
     def lcd_upload_picture(
         self, pixels: bytes, *, title: str = "picture", replace: bool = False
     ) -> None:
         if len(pixels) != lcdp.LCD_FRAME_BYTES:
             raise ValueError(f"A picture needs exactly {lcdp.LCD_FRAME_BYTES} bytes of RGB565")
-        self._submit(
-            "lcd",
+        self._submit_lcd(
             {
                 "action": "upload_picture",
                 "pixels": bytes(pixels),
@@ -206,13 +221,15 @@ class LightService:
         # Validate cheaply up front; the worker builds the actual packets.
         frozen = tuple(bytes(frame) for frame in frames)
         lcdp.tx_gif(frozen, fps)
-        self._submit(
-            "lcd",
+        self._submit_lcd(
             {"action": "upload_gif", "frames": frozen, "fps": int(fps), "title": title},
         )
 
     def lcd_clear_picture(self) -> None:
-        self._submit("lcd", {"action": "delete_picture"})
+        self._submit_lcd({"action": "delete_picture"})
+
+    def lcd_clear_gif(self) -> None:
+        self._submit_lcd({"action": "delete_gif"})
 
     # ---- Fn shortcut keymap jobs (also on the HID thread) ------------------
 
@@ -490,6 +507,7 @@ class LightService:
             "upload_picture": "picture",
             "upload_gif": "animation",
             "delete_picture": "picture removal",
+            "delete_gif": "GIF removal",
         }.get(str(job.get("action", "")), "LCD job")
 
     def _emit_lcd_error(self, job: Any, message: str) -> None:
@@ -521,6 +539,8 @@ class LightService:
             return lcdp.tx_gif(list(job["frames"]), int(job["fps"])) + lcdp.tx_page("gif")
         if action == "delete_picture":
             return lcdp.tx_clear_picture()
+        if action == "delete_gif":
+            return lcdp.tx_clear_gif()
         raise ValueError(f"Unknown LCD action: {action!r}")
 
     def _run_lcd_job(self, device: Any, job: dict[str, Any]) -> None:
@@ -529,6 +549,7 @@ class LightService:
             raise RuntimeError("The LCD job had no packets")
         action = str(job.get("action", ""))
         title = str(job.get("title", self._lcd_action_title(job)))
+        cancel_event = job.get("cancel_event")
         self._lcd_busy = True
         self._emit(
             {
@@ -546,6 +567,8 @@ class LightService:
                 marks = sorted({1, total, max(1, total // 3), max(1, 2 * total // 3)})
                 for done in marks:
                     if done <= total:
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise LcdCancelled("The LCD transfer was cancelled")
                         self._emit(
                             {
                                 "type": "lcd_progress",
@@ -559,7 +582,7 @@ class LightService:
                 transport = getattr(device, "transport", None)
                 if transport is None:
                     raise ViaError("This wired connection does not expose the LCD channel")
-                sender = LcdDevice(transport)
+                sender = LcdDevice(transport, cancel_event=cancel_event)
                 last_emit = [0.0]
                 total = len(steps)
 
@@ -578,6 +601,8 @@ class LightService:
                         )
 
                 sender.run(steps, progress)
+            if cancel_event is not None and cancel_event.is_set():
+                raise LcdCancelled("The LCD transfer was cancelled")
             self._emit(
                 {
                     "type": "lcd_done",
@@ -586,8 +611,24 @@ class LightService:
                     "demo": self.demo,
                 }
             )
+        except LcdCancelled:
+            if action == "upload_gif":
+                message = "GIF transfer cancelled. The animation on the keyboard may be incomplete."
+            else:
+                message = "Transfer cancelled. The keyboard may not have completed the change."
+            self._emit(
+                {
+                    "type": "lcd_cancelled",
+                    "action": action,
+                    "title": title,
+                    "message": message,
+                    "demo": self.demo,
+                }
+            )
         finally:
             self._lcd_busy = False
+            if self._lcd_cancel_event is cancel_event:
+                self._lcd_cancel_event = None
 
     # ---- shortcut worker helpers --------------------------------------------
 

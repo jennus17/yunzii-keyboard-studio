@@ -162,6 +162,7 @@ class FakeHandle:
         self.open_path_calls = []
         self.open_error = None
         self.read_timeouts = []
+        self.nonblocking = False
 
     def open_path(self, path):
         self.open_path_calls.append(path)
@@ -178,12 +179,15 @@ class FakeHandle:
     def read(self, size, timeout_ms):
         if not self.opened:
             raise OSError("not open")
-        if timeout_ms <= 0:
+        if timeout_ms <= 0 and not self.nonblocking:
             raise AssertionError("hidapi treats timeout 0 as an infinite wait")
         self.read_timeouts.append(timeout_ms)
         if self.replies:
             return self.replies.pop(0)
         return b""
+
+    def set_nonblocking(self, enabled):
+        self.nonblocking = bool(enabled)
 
     def close(self):
         self.closed = True

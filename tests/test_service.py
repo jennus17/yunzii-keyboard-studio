@@ -520,6 +520,61 @@ class LcdServiceTests(unittest.TestCase):
         wait_for(service, lambda event: event.get("action") == "clock")
         self.assertFalse(service.lcd_busy)
 
+    def test_clear_gif_uses_the_dedicated_vendor_command(self):
+        service, devices = self._wired_service()
+        transport = devices[0].transport
+        service.lcd_clear_gif()
+        seen = []
+        done = wait_for(
+            service,
+            lambda event: event.get("type") == "lcd_done" and event.get("action") == "delete_gif",
+            seen=seen,
+        )
+        self.assertEqual(done["title"], "GIF removal")
+        self.assertEqual(transport.writes, [step.frame for step in lcdp.tx_clear_gif()])
+        started = [e for e in seen if e.get("type") == "lcd_started"]
+        self.assertEqual(started[0]["total"], 4)
+        self.assertFalse(service.lcd_busy)
+
+    def test_cancel_interrupts_gif_upload_and_keeps_the_keyboard_connected(self):
+        service, devices = self._wired_service()
+        transport = devices[0].transport
+        pixels = bytes(lcdp.LCD_FRAME_BYTES)
+        service.lcd_upload_gif([pixels], 20, title="slow.gif")
+        wait_for(service, lambda event: event.get("type") == "lcd_progress")
+        self.assertTrue(service.lcd_busy)
+        self.assertTrue(service.lcd_cancel())
+        seen = []
+        cancelled = wait_for(
+            service,
+            lambda event: event.get("type") == "lcd_cancelled",
+            timeout=1.5,
+            seen=seen,
+        )
+        self.assertEqual(cancelled["action"], "upload_gif")
+        self.assertEqual(cancelled["title"], "slow.gif")
+        self.assertIn("may be incomplete", cancelled["message"])
+        self.assertFalse(service.lcd_busy)
+        # Stop happens after a completed ACK, long before all ~960 packets.
+        self.assertGreaterEqual(len(transport.writes), 1)
+        self.assertLess(len(transport.writes), 20)
+        writes_after_cancel = len(transport.writes)
+        time.sleep(0.05)
+        self.assertEqual(len(transport.writes), writes_after_cancel)
+        # Cancellation is not an unplug: normal VIA traffic keeps working.
+        service.set_field("brightness", 77)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and devices[0].state.brightness != 77:
+            time.sleep(0.01)
+        self.assertEqual(devices[0].state.brightness, 77)
+        self.assertFalse(any(e.get("type") == "lcd_error" for e in seen))
+        self.assertTrue(service.is_alive)
+
+    def test_cancel_without_an_active_lcd_job_is_a_no_op(self):
+        service = LightService(demo=True)
+        self.addCleanup(service.close)
+        self.assertFalse(service.lcd_cancel())
+
     def test_lcd_jobs_without_a_wired_endpoint_explain_what_to_do(self):
         service = fast_service(hid_module=FakeHid([]))
         self.addCleanup(service.close)

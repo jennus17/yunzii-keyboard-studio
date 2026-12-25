@@ -43,6 +43,11 @@ GIF_PAGE = 1
 GIF_MAX_FRAMES = 160
 GIF_MAX_FPS = 60
 GIF_BANK = 1024
+# The display module uses a special erase exchange for its GIF bank. These two
+# inner packets came from b75-tui's hardware-confirmed Clear GIF capture; they
+# are not ordinary ``inner()`` packets, so keep the literal bytes intact.
+CLEAR_GIF_ANNOUNCE_1 = bytes((0xA5, 0x5A, 0x12, 0x00, 0x01, 0x05, 0x10, 0x01, 0x00))
+CLEAR_GIF_ANNOUNCE_2 = bytes((0xA5, 0x5A, 0x13, 0x00, 0x02, 0xC4, 0x01, 0x01, 0x00))
 PAGES = {"home": PK_GO_HOME, "picture": PK_TOGGLE_PIC, "gif": PK_GO_GIF}
 
 
@@ -165,6 +170,22 @@ def tx_page(page: str) -> list[LcdStep]:
 def tx_clear_picture() -> list[LcdStep]:
     """Delete the picture currently on the screen (a flash write)."""
     return _message(OP_ANNOUNCE, inner(PK_DEL_PIC, 0), "delete picture") + _finish()
+
+
+def tx_clear_gif() -> list[LcdStep]:
+    """Erase the stored GIF animation (a flash write).
+
+    The vendor's GIF-erase protocol is two announce/finish pairs with distinct
+    nine-byte payloads and no settling delay between the four reports. It does
+    not switch the visible LCD page. Validated against b75-tui's hardware
+    captures and checksum fixtures.
+    """
+    return [
+        LcdStep(frame(OP_ANNOUNCE, 0, CLEAR_GIF_ANNOUNCE_1), "clear gif announce 1"),
+        *_finish(),
+        LcdStep(frame(OP_ANNOUNCE, 0, CLEAR_GIF_ANNOUNCE_2), "clear gif announce 2"),
+        *_finish(),
+    ]
 
 
 def tx_picture(pixels: bytes, replace: bool = False) -> list[LcdStep]:

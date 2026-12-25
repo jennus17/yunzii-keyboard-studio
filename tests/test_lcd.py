@@ -11,7 +11,7 @@ from pathlib import Path
 from PIL import Image
 
 from yunzii_light import lcd_image, lcd_protocol as p, protocol
-from yunzii_light.lcd_device import ACK_BUSY, ACK_OK, LcdDevice
+from yunzii_light.lcd_device import ACK_BUSY, ACK_OK, LcdCancelled, LcdDevice
 from tests.test_protocol import FakeHid, FakeHandle
 
 
@@ -99,6 +99,22 @@ class LcdFrameTests(unittest.TestCase):
         joins = b"".join(step.frame[7:63] for step in steps[2:-1])
         self.assertEqual(joins[: len(pixels)], pixels)
         self.assertFalse(any(joins[len(pixels) :]))
+
+    def test_clear_gif_uses_the_vendor_verified_special_sequence(self):
+        steps = p.tx_clear_gif()
+        self.assertEqual(len(steps), 4)
+        self.assertTrue(all(len(step.frame) == 63 for step in steps))
+        self.assertTrue(all(step.settle == 0 for step in steps))
+        self.assertEqual(steps[0].frame[:7].hex(" ").upper(), "40 00 00 09 71 01 00")
+        self.assertEqual(
+            steps[0].frame[7:16].hex(" ").upper(), "A5 5A 12 00 01 05 10 01 00"
+        )
+        self.assertEqual(steps[1].frame[:7].hex(" ").upper(), "42 00 00 38 7A 00 00")
+        self.assertEqual(steps[2].frame[:7].hex(" ").upper(), "40 00 00 09 23 02 00")
+        self.assertEqual(
+            steps[2].frame[7:16].hex(" ").upper(), "A5 5A 13 00 02 C4 01 01 00"
+        )
+        self.assertEqual(steps[3].frame[:7].hex(" ").upper(), "42 00 00 38 7A 00 00")
 
     def test_picture_replace_prepends_delete(self):
         steps = p.tx_picture(bytes(p.LCD_FRAME_BYTES), replace=True)
@@ -366,7 +382,9 @@ class LcdDeviceTests(unittest.TestCase):
         device.run(p.tx_page("home")[:1])
         self.assertEqual(len(transport.writes), 2)
         self.assertEqual(sleeps, [0.03])
-        self.assertTrue(all(t > 0 for t in transport.read_timeouts))
+        self.assertEqual(transport.read_timeouts[0], 0)
+        self.assertTrue(any(t > 0 for t in transport.read_timeouts))
+        self.assertTrue(all(t >= 1 for t in transport.read_timeouts if t > 0))
 
         transport = LcdEchoTransport(["silent", "silent", "silent"])
         sleeps.clear()
@@ -398,7 +416,75 @@ class LcdDeviceTests(unittest.TestCase):
         device = LcdDevice(transport, sleep=lambda _: None, ack_timeout=0.05)
         device.run(p.tx_page("home")[:1])
         self.assertEqual(len(transport.writes), 1)
-        self.assertTrue(all(t > 0 for t in transport.read_timeouts))
+        self.assertEqual(transport.read_timeouts[0], 0)
+        self.assertTrue(any(t > 0 for t in transport.read_timeouts))
+        self.assertTrue(all(t >= 1 for t in transport.read_timeouts if t > 0))
+
+    def test_cancel_event_stops_after_the_current_complete_packet(self):
+        import threading
+
+        cancel = threading.Event()
+
+        class CancelAfterFirstWrite(LcdEchoTransport):
+            def write_report(self, report):
+                super().write_report(report)
+                cancel.set()
+
+        transport = CancelAfterFirstWrite()
+        device = LcdDevice(transport, sleep=lambda _: None, cancel_event=cancel)
+        with self.assertRaises(LcdCancelled):
+            device.run(p.tx_page("home"))
+        self.assertEqual(len(transport.writes), 1, "the already-acknowledged packet must finish")
+
+    def test_cancel_before_start_sends_nothing(self):
+        import threading
+
+        cancel = threading.Event()
+        cancel.set()
+        transport = LcdEchoTransport()
+        with self.assertRaises(LcdCancelled):
+            LcdDevice(transport, sleep=lambda _: None, cancel_event=cancel).run(p.tx_page("home"))
+        self.assertEqual(transport.writes, [])
+
+    def test_cancel_interrupts_a_long_gif_settle(self):
+        class CancellingEvent:
+            def __init__(self):
+                self.waited = []
+
+            def is_set(self):
+                return bool(self.waited)
+
+            def wait(self, seconds):
+                self.waited.append(seconds)
+                return True
+
+        event = CancellingEvent()
+        transport = LcdEchoTransport()
+        # This is the first frame-header step: it normally waits three seconds.
+        step = next(
+            candidate
+            for candidate in p.tx_gif([bytes(p.LCD_FRAME_BYTES)], 20)
+            if candidate.settle >= 3.0
+        )
+        self.assertGreaterEqual(step.settle, 3.0)
+        device = LcdDevice(transport, cancel_event=event)
+        with self.assertRaises(LcdCancelled):
+            device.run([step, p.tx_page("home")[0]])
+        self.assertEqual(len(transport.writes), 1)
+        self.assertEqual(event.waited, [step.settle])
+
+    def test_cancel_event_wakes_hid_drains_nonblocking(self):
+        handle = FakeHandle()
+        transport = LcdEchoTransport()
+        device = LcdDevice(transport, sleep=lambda _: None)
+        device._drain()
+        self.assertEqual(transport.read_timeouts, [0])
+        # HidTransport exposes the same immediate-read path to the real sender.
+        raw = protocol.HidTransport("wired", hid_module=FakeHid(handle))
+        self.assertEqual(raw.read_report(0), b"")
+        self.assertEqual(handle.read_timeouts[-1], 0)
+        self.assertTrue(handle.nonblocking)
+        raw.close()
 
     def test_invalid_or_unlisted_frame_is_never_written(self):
         transport = LcdEchoTransport()

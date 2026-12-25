@@ -130,6 +130,7 @@ class LightStudioApp:
             "message": "",
             "page": None,
             "demo": self.demo,
+            "cancelling": False,
         }
         if self._startup_manager is not None:
             try:
@@ -420,7 +421,9 @@ class LightStudioApp:
                 elif kind == "saved":
                     self._handle_saved()
                     changed_saved = True
-                elif kind in ("lcd_started", "lcd_progress", "lcd_done", "lcd_error"):
+                elif kind in (
+                    "lcd_started", "lcd_progress", "lcd_done", "lcd_cancelled", "lcd_error",
+                ):
                     self._handle_lcd_event(event)
                     changed_lcd.append(event)
                 elif kind in ("shortcuts_started", "shortcuts_done", "shortcuts_error"):
@@ -903,6 +906,7 @@ class LightStudioApp:
             "message": f"Preparing {title}…",
             "page": self._lcd_page,
             "demo": self.demo,
+            "cancelling": False,
         }
         try:
             starter()
@@ -948,6 +952,30 @@ class LightStudioApp:
     def lcd_clear_picture(self) -> str | None:
         return self._begin_lcd_job("delete_picture", "picture removal", self.service.lcd_clear_picture)
 
+    def lcd_clear_gif(self) -> str | None:
+        return self._begin_lcd_job("delete_gif", "GIF removal", self.service.lcd_clear_gif)
+
+    def lcd_cancel_job(self) -> str | None:
+        """Request cancellation without waiting for the worker to wake up."""
+        if not self.lcd_busy:
+            return "There is no LCD transfer to cancel."
+        if self._lcd_status.get("cancelling"):
+            return None
+        try:
+            accepted = bool(self.service.lcd_cancel())
+        except Exception as exc:
+            return str(exc).strip() or "The LCD transfer couldn't be cancelled."
+        if not accepted:
+            return "There is no LCD transfer to cancel."
+        is_gif = self._lcd_status.get("action") == "upload_gif"
+        self._lcd_status.update(
+            cancelling=True,
+            message="Cancelling the GIF transfer…" if is_gif else "Cancelling the LCD transfer…",
+        )
+        if self._lcd_dialog is not None:
+            self._lcd_dialog.on_lcd_event({"type": "lcd_cancelling"})
+        return None
+
     def _handle_lcd_event(self, event: dict[str, Any]) -> None:
         kind = str(event.get("type", ""))
         action = str(event.get("action", self._lcd_status.get("action", "")))
@@ -961,6 +989,7 @@ class LightStudioApp:
                 total=int(event.get("total", 0)),
                 message=f"Sending {event.get('title', 'LCD job')}…",
                 demo=bool(event.get("demo", self.demo)),
+                cancelling=False,
             )
         elif kind == "lcd_progress":
             done = int(event.get("done", 0))
@@ -993,16 +1022,29 @@ class LightStudioApp:
                 "upload_picture": "Picture sent and selected on the LCD.",
                 "upload_gif": "Animation sent and selected on the LCD.",
                 "delete_picture": "Stored picture removed from the LCD.",
+                "delete_gif": "Stored GIF removed from the LCD.",
             }
             self._lcd_status.update(
                 state="done", action=action, title=title,
                 done=self._lcd_status.get("total", 0), total=self._lcd_status.get("total", 0),
                 message=messages.get(action, "LCD job finished."), page=page,
                 demo=bool(event.get("demo", self.demo)),
+                cancelling=False,
+            )
+        elif kind == "lcd_cancelled":
+            self._lcd_busy = False
+            self._lcd_pending_page = None
+            title = str(event.get("title", self._lcd_status.get("title", "")))
+            self._lcd_status.update(
+                state="cancelled", action=action, title=title,
+                message=str(event.get("message", "LCD transfer cancelled.")),
+                page=self._lcd_page, demo=bool(event.get("demo", self.demo)),
+                cancelling=False,
             )
         elif kind == "lcd_error":
             self._lcd_busy = False
             self._lcd_pending_page = None
+            self._lcd_status["cancelling"] = False
             self._lcd_status.update(
                 state="error", action=action,
                 title=str(event.get("title", self._lcd_status.get("title", ""))),

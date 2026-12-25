@@ -21,6 +21,10 @@ class _LcdBusy(Exception):
     pass
 
 
+class LcdCancelled(Exception):
+    """The user stopped an LCD job between complete reports."""
+
+
 class LcdDevice:
     """Send whitelisted screen steps over the wired raw-HID endpoint.
 
@@ -38,6 +42,7 @@ class LcdDevice:
         busy_delay: float = BUSY_DELAY,
         sleep: Callable[[float], None] = time.sleep,
         monotonic: Callable[[], float] = time.monotonic,
+        cancel_event: Any | None = None,
     ):
         self.transport = transport
         self.ack_timeout = float(ack_timeout)
@@ -45,6 +50,28 @@ class LcdDevice:
         self.busy_delay = float(busy_delay)
         self._sleep = sleep
         self._monotonic = monotonic
+        self.cancel_event = cancel_event
+
+    def _check_cancelled(self) -> None:
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            raise LcdCancelled("The LCD transfer was cancelled")
+
+    def _sleep_or_cancel(self, seconds: float) -> None:
+        """Wait between complete reports, waking as soon as Cancel is pressed."""
+        self._check_cancelled()
+        if self.cancel_event is None:
+            self._sleep(seconds)
+            return
+        if self._sleep is time.sleep:
+            # Event.wait is interruptible, unlike time.sleep. A three-second
+            # per-flash-block pause should not delay Cancel by three seconds.
+            if self.cancel_event.wait(max(0.0, float(seconds))):
+                raise LcdCancelled("The LCD transfer was cancelled")
+        else:
+            # Injected test clocks do not need to wait in real time.
+            self._sleep(seconds)
+            self._check_cancelled()
+        self._check_cancelled()
 
     @staticmethod
     def _normalise(reply: bytes) -> bytes:
@@ -71,7 +98,10 @@ class LcdDevice:
 
     def _drain(self) -> None:
         for _ in range(DRAIN_READS):
-            if not self._read(1):
+            self._check_cancelled()
+            # The HidTransport read is truly nonblocking here when hidapi
+            # exposes set_nonblocking(); otherwise it remains a finite 1 ms.
+            if not self._read(0):
                 return
 
     def _wait_for_echo(self, frame: bytes) -> bytes:
@@ -98,17 +128,24 @@ class LcdDevice:
             )
         last_timeout: TransportTimeout | None = None
         for attempt in range(self.max_attempts):
+            self._check_cancelled()
             self._drain()
+            # Check again after draining: a report is never cut in half.
+            self._check_cancelled()
             self._write(payload)
             try:
-                return self._wait_for_echo(payload)
+                response = self._wait_for_echo(payload)
+                # The report and its echo are complete. If Cancel arrived while
+                # waiting, stop before the next settling delay or report.
+                self._check_cancelled()
+                return response
             except _LcdBusy:
-                self._sleep(self.busy_delay)
+                self._sleep_or_cancel(self.busy_delay)
                 continue
             except TransportTimeout as exc:
                 last_timeout = exc
                 if attempt + 1 < self.max_attempts:
-                    self._sleep(0.03)
+                    self._sleep_or_cancel(0.03)
         if last_timeout is not None:
             raise last_timeout
         raise TransportTimeout("The LCD interface did not accept the screen command")
@@ -121,8 +158,9 @@ class LcdDevice:
         """Send steps in order with echo checks, retries, and settling delays."""
         total = len(steps)
         for index, step in enumerate(steps, start=1):
+            self._check_cancelled()
             self._xfer(step.frame)
             if step.settle:
-                self._sleep(step.settle)
+                self._sleep_or_cancel(step.settle)
             if on_progress is not None:
                 on_progress(index, total, step.label)

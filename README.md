@@ -3,10 +3,11 @@
 A focused Windows desktop app for the **YUNZII B75 PRO MAX** keyboard. Control
 the stock RGB lighting — 20 effects, color, brightness, and speed — and
 customize the keyboard's built-in **160 × 96 LCD**: send your own picture or
-GIF, switch its screen, sync its clock, and clear a stored picture. It can also
-read and customize the keyboard's real **Windows and macOS Fn shortcuts**.
-Version 1.3 adds the Fn shortcut editor alongside the LCD, tray, startup, and
-master-volume preview features from earlier releases.
+GIF, switch its screen, sync its clock, and clear a stored picture or GIF. It
+can also read and customize the keyboard's real **Windows and macOS Fn
+shortcuts**. Version 1.4 adds cancellable, faster GIF transfers and clearer
+screen-specific LCD actions alongside the tray, startup, master-volume, and
+shortcut features from earlier releases.
 
 The old preview-only keycap editor has been **removed**. Customizing the
 preview's fake keycaps is not the same as customizing the keyboard's LCD. The
@@ -112,19 +113,35 @@ frame while previewing the content you are about to send.
   the 160 × 96 screen and crops the edges. **Stretch** fills the screen without
   preserving the original aspect ratio. **Rotation** turns the picture by
   90°, 180°, or 270°. The preview updates as you choose these options.
-- **GIF playback FPS** adjusts the speed from 1 to 60 frames per second. GIFs
-  are sampled to at most 160 frames; a long GIF is sampled evenly across the
-  source, and the suggested rate compensates for the original duration.
+- **GIF playback FPS** adjusts the speed from 1 to 60 frames per second.
+  **GIF upload size** offers **Fast · 48 frames** (the default) and **Full ·
+  160 frames**. Fewer frames mean a shorter upload because the keyboard needs
+  settling time for every frame. Long GIFs are sampled evenly across the
+  source; when the upload size changes, the app suggests a new FPS that keeps
+  the animation's overall duration. You can still fine-tune the rate.
 - **Send to LCD** is the real action. For a picture, the app first removes the
   picture currently shown by the LCD, uploads the new 160 × 96 RGB565 image,
   and selects the picture page. For a GIF, it uploads the animation and selects
-  the GIF page. A transfer can take several seconds; keep the USB-C cable
-  connected until the status says it finished.
+  the GIF page. A large GIF can take a long time: the keyboard firmware needs
+  its settling delays between packets and banks. **Cancel GIF transfer**
+  (available while any LCD transfer is running) stops cooperatively after the
+  current packet instead of leaving the transfer thread stuck. A cancelled GIF
+  may be incomplete on the keyboard; send it again or use **Clear stored GIF**
+  before choosing another one. Keep the USB-C cable connected during a
+  transfer.
 - **Home**, **Picture**, and **GIF** switch the LCD page without uploading
   anything. **Sync clock to this PC** sends the current local time and date from
   this computer to the LCD.
-- **Clear stored picture** removes the picture currently on the LCD. It asks
-  for a second click before removing it.
+- Quick actions follow the selected screen. **Home** shows only **Sync clock to
+  this PC**. **Picture** adds **Clear stored picture**, and **GIF** instead
+  offers **Clear stored GIF** for the animation currently on the LCD. Either
+  clear action asks for a second click and removes only its own kind of stored
+  media.
+
+The Fast GIF preset is the practical speed control. The app also removes a
+blocking host-side drain wait from LCD packet handling without shortening any
+of the keyboard's own required settling delays, since sending too quickly can
+corrupt what appears on the LCD.
 
 Picture and GIF uploads write to the keyboard's LCD storage (flash), so avoid
 repeating them unnecessarily. The LCD controls are separate from the lighting
@@ -257,10 +274,12 @@ On the development machine:
   covered by the automated test suite. Windows startup is tested with a real
   per-user registry entry under a separate test value name; the settings,
   startup, and volume interactions have also been rendered in the GUI.
-- The single-file v1.3.0 executable is built with PyInstaller and smoke-tested.
-  Version 1.3 adds the real Fn shortcut editor and preview page behavior from
-  1.2.1, along with the LCD customization from 1.2 and the tray, startup, and
-  volume features added in 1.1.
+- The single-file v1.4.0 executable is built with PyInstaller and smoke-tested.
+  Version 1.4 adds GIF cancellation, the real Clear stored GIF command,
+  screen-specific quick actions, and the Fast/Full GIF upload sizes. Version
+  1.3 added the real Fn shortcut editor and preview page behavior from 1.2.1,
+  along with the LCD customization from 1.2 and the tray, startup, and volume
+  features added in 1.1.
 
 Only the B75 PRO MAX's stock lighting and LCD are targeted. Reflashed firmware,
 other YUNZII models, vendor cloud features, and Bluetooth/2.4G transfers are
@@ -283,8 +302,10 @@ preview reports volume as unavailable.
 | My LCD picture lands on the Home screen instead of the Picture screen | Press **Home** to return, then **Send to LCD**; a successful send selects the Picture page. Use **Picture** later to show it again without re-uploading. |
 | My LCD picture is cropped or stretched | Choose **Fit** to see the whole image with black bars, or change **Rotation**. **Fill** intentionally crops edges and **Stretch** intentionally changes proportions. |
 | My GIF plays at the wrong speed or is missing frames | Adjust **GIF playback FPS**. GIFs are capped at 160 frames and long ones are sampled evenly; use a shorter GIF for every frame. |
+| A GIF upload is taking a long time | Pick **Fast · 48 frames**, use a shorter GIF, or press **Cancel GIF transfer**. The keyboard's settling delays are required for a reliable upload, so a full 160-frame GIF is intentionally much slower. |
+| I cancelled a GIF and it looks wrong | Cancellation stops between packets, so the animation stored on the keyboard may be incomplete. Send it again, or choose **Clear stored GIF** and upload another. |
 | The LCD is stuck on “busy” or the app will not close | Wait for the transfer to finish. Do not unplug the keyboard mid-transfer. If it times out, reconnect USB-C and retry. |
-| I clicked Clear stored picture once and nothing was deleted | That is the confirmation step. Click it again to remove the picture on the LCD. |
+| I clicked Clear stored picture or Clear stored GIF once and nothing was deleted | That is the confirmation step. Click it again to remove only the stored picture or stored GIF for the selected screen. |
 | Fn shortcuts says it needs USB-C while the dongle is attached | Shortcut reads and writes use the keyboard's wired VIA interface. Plug in the USB-C data cable and choose Refresh. |
 | A shortcut change was rejected or did not stick | Close other VIA/QMK tools, reconnect the USB-C cable, and refresh. Light Studio reads the value back and restores what it changed if verification fails. Restore stock only resets the two Fn layers, not the rest of your keyboard. |
 | No tray icon after closing the window | Check the hidden-icons overflow in the notification area. If the tray could not start, the app closes normally instead of living hidden. Use **Open Light Studio** from the tray menu, or launch with `--minimized` only once the tray is working. |
@@ -295,7 +316,7 @@ preview reports volume as unavailable.
 
 ```powershell
 python -m pip install -r requirements-dev.txt
-python -m unittest discover -s tests -t . -v    # 128 tests
+python -m unittest discover -s tests -t . -v    # 138 tests
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
 
@@ -351,8 +372,13 @@ local time and date. GIF upload is capped at 160 frames and 60 FPS. The app
 checks echoes and retries busy/timeout responses a bounded number of times,
 but never marks an upload complete until every step has been acknowledged.
 The LCD command work is adapted from the MIT-licensed
-[`yunzii-b75-lcd`](https://github.com/syauqi/yunzii-b75-lcd) project; see
-[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+[`yunzii-b75-lcd`](https://github.com/syauqi/yunzii-b75-lcd) and
+[`yunzii-b75-tui`](https://github.com/hamen/yunzii-b75-tui) projects; see
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). Clearing a stored GIF uses
+that project's hardware-verified two-command sequence rather than the
+picture-delete command. Cancellation is checked before each packet and during
+every settling wait. The upload-size presets resample frames before transfer;
+the app does not reduce the delays the keyboard requires between writes.
 
 The shortcut editor uses VIA's dynamic-keymap protocol: layer count (`0x11`),
 get keycode (`0x04`), and set keycode (`0x05`) on the wired endpoint. A set

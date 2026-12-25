@@ -48,6 +48,12 @@ LCD_A = "#A4A68A"
 LCD_MINT = "#70F3B2"
 LCD_CYAN = "#75E3FF"
 
+# More frames mean a smoother GIF and a proportionally longer upload (the
+# keyboard needs time to settle each frame bank). 48 frames is the quick
+# preset; 160 is the most the keyboard's animation bank accepts.
+GIF_UPLOAD_CAPS = (48, 160)
+DEFAULT_GIF_UPLOAD_CAP = 48
+
 
 class LcdDialog:
     """A non-blocking LCD editor. All device work is delegated to the app."""
@@ -75,6 +81,7 @@ class LcdDialog:
         self._fit = "fit"
         self._rotation = 0
         self._fps: int | None = None
+        self._gif_upload_cap = DEFAULT_GIF_UPLOAD_CAP
         self._message = ""
         self._message_error = False
         self._success_message = ""
@@ -89,6 +96,8 @@ class LcdDialog:
             self._success_message = str(snapshot.get("message", ""))
         elif snapshot.get("state") == "error":
             self._job_error = str(snapshot.get("message", ""))
+        elif snapshot.get("state") == "cancelled":
+            self._message = str(snapshot.get("message", "LCD transfer cancelled."))
 
         self.window = tk.Toplevel(parent)
         self.window.withdraw()
@@ -142,6 +151,10 @@ class LcdDialog:
     @property
     def fps(self) -> int | None:
         return self._fps
+
+    @property
+    def gif_upload_cap(self) -> int:
+        return self._gif_upload_cap
 
     @property
     def preview_page(self) -> str:
@@ -207,7 +220,12 @@ class LcdDialog:
     def load_animation(self, path: str | Path) -> bool:
         """Decode a local GIF and make it the next animation to send."""
         try:
-            prepared = lcd_image.load_animation(path, fit=self._fit, rotation=self._rotation)
+            prepared = lcd_image.load_animation(
+                path,
+                fit=self._fit,
+                rotation=self._rotation,
+                max_frames=self._gif_upload_cap,
+            )
         except Exception as exc:
             self._source_error("GIF", exc)
             self._redraw()
@@ -239,6 +257,7 @@ class LcdDialog:
                     fit=self._fit,
                     rotation=self._rotation,
                     fps=self._fps,
+                    max_frames=self._gif_upload_cap,
                 )
         except Exception as exc:
             self._prepared, self._fps = old_prepared, old_fps
@@ -335,14 +354,16 @@ class LcdDialog:
             self._job_error = ""
         self._redraw()
 
-    def _clear_stored_picture(self) -> None:
+    def _clear_stored_media(self) -> None:
+        target_gif = self._preview_page == "gif"
+        button_label = "Clear stored GIF" if target_gif else "Clear stored picture"
         if not self._confirm_clear:
             self._confirm_clear = True
-            self._set_message("Click “Clear stored picture” again to remove it.", error=False)
+            self._set_message(f"Click “{button_label}” again to remove it.", error=False)
             self._redraw()
             return
         self._confirm_clear = False
-        error = self.app.lcd_clear_picture()
+        error = self.app.lcd_clear_gif() if target_gif else self.app.lcd_clear_picture()
         if error:
             self._set_message(str(error), error=True)
         else:
@@ -358,8 +379,13 @@ class LcdDialog:
             self._change_page(action.split(":", 1)[1])
         elif action == "sync_clock":
             self._sync_clock()
-        elif action == "clear_picture":
-            self._clear_stored_picture()
+        elif action in ("clear_picture", "clear_gif"):
+            self._clear_stored_media()
+        elif action == "cancel_lcd":
+            error = self.app.lcd_cancel_job()
+            if error:
+                self._set_message(str(error), error=True)
+            self._redraw()
         elif action == "choose_picture":
             self._choose_picture()
         elif action == "choose_gif":
@@ -383,6 +409,25 @@ class LcdDialog:
             if rotation != self._rotation:
                 self._rotation = rotation
                 self._reload_source()
+        elif action.startswith("gif_cap:"):
+            self._confirm_clear = False
+            try:
+                cap = int(action.split(":", 1)[1])
+            except ValueError:
+                return
+            if cap not in GIF_UPLOAD_CAPS or cap == self._gif_upload_cap:
+                return
+            previous_cap, previous_fps = self._gif_upload_cap, self._fps
+            self._gif_upload_cap = cap
+            if self._source_kind == "gif":
+                # Let the loader recompute a playback rate that preserves the
+                # animation's overall duration at the new frame count.
+                self._fps = None
+                if not self._reload_source():
+                    self._gif_upload_cap, self._fps = previous_cap, previous_fps
+                    self._redraw()
+            else:
+                self._redraw()
         elif action in ("fps_down", "fps_up"):
             self._confirm_clear = False
             if self._source_kind == "gif" and self._fps is not None:
@@ -406,6 +451,12 @@ class LcdDialog:
         elif kind == "lcd_progress":
             self._success_message = ""
             self._job_error = ""
+        elif kind == "lcd_cancelled":
+            self._message = str(snapshot.get("message", "LCD transfer cancelled."))
+            self._message_error = False
+            self._success_message = ""
+            self._job_error = ""
+            self._confirm_clear = False
         elif kind == "lcd_done":
             self._success_message = str(snapshot.get("message", ""))
             self._message = ""
@@ -737,9 +788,16 @@ class LcdDialog:
         c.create_text(596, 265, anchor="w", text="QUICK ACTIONS", fill=MUTED, font=self.font_overline)
         self._small_button(c, (594, 286, 998, 330), "Sync clock to this PC", "sync_clock",
                            enabled=can_control, font=self.font_label)
-        clear_label = "Click again to confirm removal" if self._confirm_clear else "Clear stored picture"
-        self._small_button(c, (594, 342, 998, 386), clear_label, "clear_picture",
-                           enabled=can_control, font=self.font_label, danger=True)
+        if page in ("picture", "gif"):
+            is_gif = page == "gif"
+            clear_label = "Click again to confirm removal" if self._confirm_clear else (
+                "Clear stored GIF" if is_gif else "Clear stored picture"
+            )
+            self._small_button(
+                c, (594, 342, 998, 386), clear_label,
+                "clear_gif" if is_gif else "clear_picture",
+                enabled=can_control, font=self.font_label, danger=True,
+            )
 
         # Source and adjustment card.
         rounded(c, 24, 420, 1016, 690, 16, fill=CARD, outline=CARD_EDGE, width=1)
@@ -791,10 +849,16 @@ class LcdDialog:
         self._small_button(c, (648, 534, 688, 576), "+", "fps_up", enabled=has_gif,
                            font=self.font_label)
 
-        c.create_text(718, 546, anchor="w", fill=DIM, font=self.font_small,
-                      text="Fit keeps everything. Fill crops the edges.")
-        c.create_text(718, 563, anchor="w", fill=DIM, font=self.font_small,
-                      text="Stretch uses the whole frame without cropping.")
+        c.create_text(718, 520, anchor="w", fill=DIM, font=self.font_overline,
+                      text="GIF UPLOAD SIZE  ·  FEWER = FASTER")
+        for index, cap in enumerate(GIF_UPLOAD_CAPS):
+            bx1 = 718 + index * 143
+            label = f"Fast · {cap} frames" if cap == GIF_UPLOAD_CAPS[0] else f"Full · {cap} frames"
+            self._small_button(
+                c, (bx1, 534, bx1 + 135, 576), label, f"gif_cap:{cap}",
+                enabled=has_gif, active=self._gif_upload_cap == cap,
+                font=self.font_small,
+            )
 
         c.create_line(42, 586, 996, 586, fill="#1B2C42")
         status_text, status_color = self._draw_status_text(snapshot, busy=busy)
@@ -814,15 +878,36 @@ class LcdDialog:
             c.create_text(42, 630, anchor="w", fill=DIM, font=self.font_small,
                           text="Nothing is sent while you adjust the preview. Press Send when you're happy with it.")
 
-        send_enabled = bool(has_source and can_control)
         send_box = (804, 612, 996, 660)
-        rounded(c, *send_box, 11, fill=ACCENT if send_enabled else "#172536",
-                outline="" if send_enabled else "#263750", width=1)
-        c.create_text(900, 636, text="Send to LCD", fill="#1A120B" if send_enabled else DIM,
-                      font=self.font_label)
-        self._box("send", send_box, send_enabled)
-        c.create_text(900, 675, text="USB-C cable required for transfers.", fill=DIM,
-                      font=self.font_small)
+        if busy:
+            cancelling = bool(snapshot.get("cancelling"))
+            is_gif = snapshot.get("action") == "upload_gif"
+            cancel_enabled = not cancelling
+            rounded(
+                c, *send_box, 11,
+                fill="#34242A" if cancel_enabled else "#1B2533",
+                outline="#A76161" if cancel_enabled else "#263750", width=1,
+            )
+            cancel_label = "Cancelling…" if cancelling else (
+                "Cancel GIF transfer" if is_gif else "Cancel transfer"
+            )
+            c.create_text(900, 636, text=cancel_label, fill="#FFE0DC" if cancel_enabled else MUTED,
+                          font=self.font_label)
+            self._box("cancel_lcd", send_box, cancel_enabled)
+            hint = (
+                "Stopping after the current packet…" if cancelling
+                else "Stops cleanly between packets."
+            )
+            c.create_text(900, 675, text=hint, fill=DIM, font=self.font_small)
+        else:
+            send_enabled = bool(has_source and can_control)
+            rounded(c, *send_box, 11, fill=ACCENT if send_enabled else "#172536",
+                    outline="" if send_enabled else "#263750", width=1)
+            c.create_text(900, 636, text="Send to LCD", fill="#1A120B" if send_enabled else DIM,
+                          font=self.font_label)
+            self._box("send", send_box, send_enabled)
+            c.create_text(900, 675, text="USB-C cable required for transfers.", fill=DIM,
+                          font=self.font_small)
 
         # Footer.
         if busy:
@@ -912,7 +997,7 @@ class LcdDialog:
         if self._closed:
             return
         if getattr(self.app, "lcd_busy", False):
-            self._set_message("An LCD transfer is still in progress. Please wait for it to finish.", error=True)
+            self._set_message("An LCD transfer is still in progress. Use Cancel before closing.", error=True)
             self._redraw()
             return
         self._closed = True

@@ -177,6 +177,20 @@ class HidTransport:
         self._device = _open_hid_device(module, path)
         self._closed = False
         self.timeout_ms = 350
+        # hidapi-python routes a zero timeout through hid_read(), which is
+        # blocking unless the handle has been put in nonblocking mode. That
+        # mode lets the LCD sender discard stale reports without a 1 ms wait
+        # before every packet of a multi-thousand-packet GIF upload.
+        self._nonblocking = False
+        try:
+            setter = getattr(self._device, "set_nonblocking", None)
+            if callable(setter):
+                setter(1)
+                self._nonblocking = True
+        except Exception:
+            # A platform wrapper without this optional optimization still
+            # works: read_report(0) below then uses a finite 1 ms wait.
+            self._nonblocking = False
 
     def exchange(self, request: bytes, timeout_ms: int | None = None) -> bytes:
         """Write one VIA report and read the first reply with the same command.
@@ -241,8 +255,14 @@ class HidTransport:
         """Read one raw report, returning b'' on timeout; strip a zero report ID."""
         if self._closed:
             raise TransportDisconnected("The HID handle is closed")
-        # A zero timeout means "wait forever" in hidapi. Keep every wait finite.
-        wait_ms = max(1, int(timeout_ms))
+        if timeout_ms <= 0 and self._nonblocking:
+            # With hidapi's nonblocking flag set, timeout zero calls hid_read()
+            # and returns EAGAIN-style emptiness immediately.
+            wait_ms = 0
+        else:
+            # Without the flag, zero would wait forever in hid_read(). Keep
+            # every other wait finite and at least one millisecond.
+            wait_ms = max(1, int(timeout_ms))
         try:
             reply = self._device.read(REPORT_SIZE, wait_ms)
         except Exception as exc:

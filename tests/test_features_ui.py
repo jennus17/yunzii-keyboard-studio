@@ -6,6 +6,7 @@ import math
 from datetime import datetime as RealDateTime
 from pathlib import Path
 import tempfile
+import threading
 import time
 import tkinter as tk
 import unittest
@@ -205,14 +206,31 @@ class FeatureUiTests(ui_helpers.TkTestCase):
         self.assertIn("KEYBOARD LCD", text)
         self.assertIn("Send to LCD", text)
         self.assertIn("Sync clock to this PC", text)
-        self.assertIn("Clear stored picture", text)
+        self.assertNotIn("Clear stored picture", text)
         self.assertIn("YOUR PICTURE OR GIF", text)
         self.assertNotIn("Customize keycaps", text)
         self.assertNotIn("keycap editor", text.lower())
         for action in ("page:home", "page:picture", "page:gif", "sync_clock",
-                       "clear_picture", "choose_picture", "choose_gif"):
+                       "choose_picture", "choose_gif"):
             self.assertIn(action, dialog.hit_boxes)
+        self.assertNotIn("clear_picture", dialog.hit_boxes)
+        self.assertNotIn("clear_gif", dialog.hit_boxes)
         self.assertNotIn("send", dialog.hit_boxes, "nothing can be sent before choosing a file")
+
+        self.click_hit(dialog, "page:gif")
+        self.assertTrue(ui_helpers.pump_until(
+            self.root, lambda: not app.lcd_busy and app.lcd_current_page() == "gif"
+        ))
+        self.assertIn("GIF screen selected on the LCD.", " ".join(self.texts(dialog.canvas)))
+        self.assertIn("Clear stored GIF", self.texts(dialog.canvas))
+        self.assertIn("clear_gif", dialog.hit_boxes)
+        self.assertNotIn("clear_picture", dialog.hit_boxes)
+        self.click_hit(dialog, "page:home")
+        self.assertTrue(ui_helpers.pump_until(
+            self.root, lambda: not app.lcd_busy and app.lcd_current_page() == "home"
+        ))
+        self.assertNotIn("clear_gif", dialog.hit_boxes)
+        self.assertNotIn("clear_picture", dialog.hit_boxes)
 
         app.open_settings()
         settings = app._settings_dialog
@@ -291,6 +309,9 @@ class FeatureUiTests(ui_helpers.TkTestCase):
             self.assertEqual(prepared.image.size, (160, 96))
             self.assertIn("badge.png", self.texts(dialog.canvas))
             self.assertIn("send", dialog.hit_boxes)
+            self.assertIn("Clear stored picture", self.texts(dialog.canvas))
+            self.assertIn("clear_picture", dialog.hit_boxes)
+            self.assertNotIn("clear_gif", dialog.hit_boxes)
             original_pixels = prepared.pixels
 
             self.click_hit(dialog, "fit:crop")
@@ -329,6 +350,10 @@ class FeatureUiTests(ui_helpers.TkTestCase):
             ))
             self.assertIn("Clock synced with this computer.", " ".join(self.texts(dialog.canvas)))
 
+            self.click_hit(dialog, "page:picture")
+            self.assertTrue(ui_helpers.pump_until(
+                self.root, lambda: not app.lcd_busy and app.lcd_current_page() == "picture"
+            ))
             self.click_hit(dialog, "clear_picture")
             self.assertTrue(dialog._confirm_clear)
             self.assertIn("Click again to confirm removal", " ".join(self.texts(dialog.canvas)))
@@ -340,6 +365,8 @@ class FeatureUiTests(ui_helpers.TkTestCase):
                 and app.lcd_job_snapshot()["state"] == "done",
             ))
             self.assertIn("Stored picture removed from the LCD.", " ".join(self.texts(dialog.canvas)))
+            self.assertEqual(dialog.preview_page, "home")
+            self.assertNotIn("clear_picture", dialog.hit_boxes)
             self.assertEqual(app.state.as_dict(), before, "LCD work must never edit RGB settings")
             self.assertFalse(app.dirty)
         dialog.close()
@@ -383,6 +410,123 @@ class FeatureUiTests(ui_helpers.TkTestCase):
             self.assertEqual(app.lcd_job_snapshot()["state"], "done")
             self.assertEqual(app.state.as_dict(), before)
             self.assertFalse(app.dirty)
+            self.assertEqual(dialog.preview_page, "gif")
+            self.assertIn("Clear stored GIF", self.texts(dialog.canvas))
+            self.assertIn("clear_gif", dialog.hit_boxes)
+            self.assertNotIn("clear_picture", dialog.hit_boxes)
+            self.click_hit(dialog, "clear_gif")
+            self.assertTrue(dialog._confirm_clear)
+            self.assertIn("Click again to confirm removal", " ".join(self.texts(dialog.canvas)))
+            self.click_hit(dialog, "clear_gif")
+            self.assertTrue(ui_helpers.pump_until(
+                self.root,
+                lambda: not app.lcd_busy
+                and app.lcd_job_snapshot()["action"] == "delete_gif"
+                and app.lcd_job_snapshot()["state"] == "done",
+            ))
+            self.assertIn("Stored GIF removed from the LCD.", " ".join(self.texts(dialog.canvas)))
+            self.assertEqual(dialog.preview_page, "gif")
+            self.assertIn("Clear stored GIF", self.texts(dialog.canvas),
+                          "the GIF quick action stays available after clearing the stored GIF")
+            self.assertEqual(app.state.as_dict(), before)
+            self.assertFalse(app.dirty)
+        dialog.close()
+        self.assertIsNone(app._lcd_dialog)
+
+    def test_lcd_cancel_button_is_available_during_a_gif_transfer_and_recovers(self):
+        app, service = self.make_feature_demo()
+        app.open_lcd_dialog()
+        dialog = app._lcd_dialog
+        dialog.window.withdraw()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "long.gif"
+            frames = [Image.new("RGB", (32, 32), color) for color in ((255, 0, 0), (0, 0, 255))]
+            frames[0].save(path, save_all=True, append_images=frames[1:], duration=100, loop=0)
+            self.assertTrue(dialog.load_animation(path))
+        # Simulate the middle of a real upload: the service's worker would be
+        # sleeping between packets, with its cancellation Event registered.
+        cancel_event = threading.Event()
+        service._lcd_cancel_event = cancel_event
+        try:
+            started = {
+                "type": "lcd_started", "action": "upload_gif",
+                "title": "long.gif", "total": 1900, "demo": True,
+            }
+            app._handle_lcd_event(started)
+            dialog.on_lcd_event(started)
+            self.assertTrue(app.lcd_busy)
+            self.assertIn("Cancel GIF transfer", self.texts(dialog.canvas))
+            self.assertIn("cancel_lcd", dialog.hit_boxes)
+            self.assertNotIn("send", dialog.hit_boxes)
+
+            self.click_hit(dialog, "cancel_lcd")
+            self.assertTrue(cancel_event.is_set())
+            self.assertTrue(app.lcd_job_snapshot()["cancelling"])
+            self.assertIn("Cancelling…", self.texts(dialog.canvas))
+            self.assertNotIn("cancel_lcd", dialog.hit_boxes,
+                             "a second click must not double-send cancellation")
+            self.assertTrue(app.lcd_busy)
+
+            cancelled = {
+                "type": "lcd_cancelled", "action": "upload_gif", "title": "long.gif",
+                "message": "GIF transfer cancelled. The animation on the keyboard may be incomplete.",
+                "demo": True,
+            }
+            app._handle_lcd_event(cancelled)
+            dialog.on_lcd_event(cancelled)
+            self.assertFalse(app.lcd_busy)
+            self.assertFalse(app.lcd_job_snapshot()["cancelling"])
+            self.assertEqual(app.lcd_job_snapshot()["state"], "cancelled")
+            self.assertIsNone(app.lcd_current_page())
+            self.assertIn("GIF transfer cancelled", " ".join(self.texts(dialog.canvas)))
+            self.assertIn("send", dialog.hit_boxes, "the user can retry without reopening the dialog")
+            self.assertNotIn("cancel_lcd", dialog.hit_boxes)
+        finally:
+            service._lcd_cancel_event = None
+        # The dialog can now close normally.
+        dialog.close()
+        self.assertIsNone(app._lcd_dialog)
+
+    def test_gif_upload_size_controls_frame_count_and_transfer_time(self):
+        app, _service = self.make_feature_demo()
+        app.open_lcd_dialog()
+        dialog = app._lcd_dialog
+        dialog.window.withdraw()
+        # No GIF yet: the size controls are visible as a hint, but disabled.
+        self.assertIn("GIF UPLOAD SIZE", " ".join(self.texts(dialog.canvas)))
+        self.assertNotIn("gif_cap:48", dialog.hit_boxes)
+        self.assertNotIn("gif_cap:160", dialog.hit_boxes)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "many-frames.gif"
+            frames = [
+                Image.new("RGB", (16, 16), (index * 4 % 256, index * 8 % 256, 180))
+                for index in range(60)
+            ]
+            frames[0].save(
+                path, save_all=True, append_images=frames[1:], duration=50, loop=0
+            )
+            self.assertTrue(dialog.load_animation(path))
+            self.assertEqual(dialog.gif_upload_cap, 48)
+            self.assertEqual(len(dialog.prepared.frames), 48)
+            self.assertEqual(len(dialog.prepared.pixels), 48)
+            self.assertIn("gif_cap:48", dialog.hit_boxes)
+            self.assertIn("gif_cap:160", dialog.hit_boxes)
+            fast_fps = dialog.fps
+
+            self.click_hit(dialog, "gif_cap:160")
+            self.assertEqual(dialog.gif_upload_cap, 160)
+            self.assertEqual(len(dialog.prepared.frames), 60)
+            self.assertEqual(len(dialog.prepared.pixels), 60)
+            full_fps = dialog.fps
+            self.assertGreater(full_fps, fast_fps)
+            # Sampling fewer frames is only a speed optimization when the
+            # animation still takes the same time to play on the keyboard.
+            self.assertAlmostEqual(48 / fast_fps, 60 / full_fps, places=1)
+
+            self.click_hit(dialog, "gif_cap:48")
+            self.assertEqual(dialog.gif_upload_cap, 48)
+            self.assertEqual(dialog.fps, fast_fps)
+            self.assertEqual(len(dialog.prepared.frames), 48)
         dialog.close()
         self.assertIsNone(app._lcd_dialog)
 
