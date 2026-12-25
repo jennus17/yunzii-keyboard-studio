@@ -17,7 +17,7 @@ from typing import Any, Callable
 from PIL import Image, ImageTk
 
 from . import __version__, lcd_image
-from .art import rounded
+from .art import blend, rounded
 
 WIDTH, HEIGHT = 1040, 752
 
@@ -35,7 +35,18 @@ DANGER = "#FF9299"
 SELECT_FILL = "#2A211B"
 SELECT_EDGE = "#A66738"
 
-SCREEN_X, SCREEN_Y, SCREEN_W, SCREEN_H = 76, 134, 432, 260
+# The 160 x 96 LCD sits in an ivory keyboard deck, beside its rotary knob.
+# Keep the preview screen at the same aspect ratio as the physical display.
+SCREEN_X, SCREEN_Y, SCREEN_W, SCREEN_H = 88, 146, 384, 230
+KNOB_CX, KNOB_CY, KNOB_RADIUS = 515, 261, 43
+
+LCD_BG_TOP = "#091516"
+LCD_BG_BOTTOM = "#05090A"
+LCD_TEXT = "#E4EBCB"
+LCD_LOCK = "#A8AE83"
+LCD_A = "#A4A68A"
+LCD_MINT = "#70F3B2"
+LCD_CYAN = "#75E3FF"
 
 
 class LcdDialog:
@@ -66,6 +77,7 @@ class LcdDialog:
         self._confirm_clear = False
         self._frame_index = 0
         self._anim_after_id: str | None = None
+        self._home_after_id: str | None = None
         self._photo: ImageTk.PhotoImage | None = None
         snapshot = self.app.lcd_job_snapshot()
         if snapshot.get("state") == "done":
@@ -89,8 +101,11 @@ class LcdDialog:
         self.font_small = tkfont.Font(self.window, family="Segoe UI", size=8)
         self.font_overline = tkfont.Font(self.window, family="Segoe UI", size=8, weight="bold")
         self.font_button = tkfont.Font(self.window, family="Segoe UI", size=10, weight="bold")
-        self.font_clock = tkfont.Font(self.window, family="Segoe UI", size=44, weight="bold")
-        self.font_lcd = tkfont.Font(self.window, family="Segoe UI", size=10, weight="bold")
+        # The stock home screen uses a slim, softly glowing clock and date.
+        self.font_date = tkfont.Font(self.window, family="Consolas", size=20)
+        self.font_clock = tkfont.Font(self.window, family="Georgia", size=39)
+        self.font_lcd = tkfont.Font(self.window, family="Bahnschrift", size=17, weight="bold")
+        self.font_lock = tkfont.Font(self.window, family="Bahnschrift", size=18)
 
         self.canvas = tk.Canvas(
             self.window, width=WIDTH, height=HEIGHT, bg=BG, highlightthickness=0, bd=0
@@ -428,53 +443,151 @@ class LcdDialog:
         self._box(action, box, enabled)
 
     def _draw_preview(self, c: tk.Canvas) -> None:
-        rounded(c, SCREEN_X - 10, SCREEN_Y - 8, SCREEN_X + SCREEN_W + 10,
-                SCREEN_Y + SCREEN_H + 8, 12, fill="#060B12", outline="#2D4867", width=1.5)
-        c.create_rectangle(SCREEN_X - 1, SCREEN_Y - 1, SCREEN_X + SCREEN_W + 1,
-                           SCREEN_Y + SCREEN_H + 1, outline="#5C7C9F", width=1)
+        # A photo-inspired close-up of the keyboard's top-right corner: the
+        # screen is set into the ivory deck beside the knob, not a generic card.
+        rounded(c, 25, 122, 559, 405, 14, fill="#E8E2D4", outline="#B8AF9E",
+                width=1, tag="lcd_device")
+        c.create_line(40, 123.5, 543, 123.5, fill="#F7F3E8", width=1.2,
+                      tags=("lcd_device",))
+        c.create_line(33, 403, 551, 403, fill="#D7D0C0", width=1,
+                      tags=("lcd_device",))
+        rounded(c, 78, 142, 482, 386, 15, fill="#BEB6A6", outline="", width=0,
+                tag="lcd_device")
+        rounded(c, 80, 137, 480, 383, 14, fill="#05090B", outline="#1C2A2B",
+                width=1.5, tag="lcd_device")
+        c.create_line(94, 138.5, 465, 138.5, fill="#29393A", width=1,
+                      tags=("lcd_device",))
         self._photo = None
         if self._prepared is None:
             self._draw_home_screen(c)
-            return
-        try:
-            if self._source_kind == "gif":
-                frames = self._prepared.frames
-                frame = frames[self._frame_index % len(frames)]
-            else:
-                frame = self._prepared.image
-            resized = frame.convert("RGB").resize((SCREEN_W, SCREEN_H), Image.Resampling.NEAREST)
-            self._photo = ImageTk.PhotoImage(resized, master=self.window)
-            c.create_image(SCREEN_X, SCREEN_Y, anchor="nw", image=self._photo,
-                           tags=("lcd_photo",))
-        except Exception as exc:
-            self._prepared = None
-            self._set_message(f"Couldn't preview that file: {exc}", error=True)
-            self._draw_home_screen(c)
+        else:
+            try:
+                if self._source_kind == "gif":
+                    frames = self._prepared.frames
+                    frame = frames[self._frame_index % len(frames)]
+                else:
+                    frame = self._prepared.image
+                resized = frame.convert("RGB").resize(
+                    (SCREEN_W, SCREEN_H), Image.Resampling.NEAREST
+                )
+                self._photo = ImageTk.PhotoImage(resized, master=self.window)
+                c.create_image(SCREEN_X, SCREEN_Y, anchor="nw", image=self._photo,
+                               tags=("lcd_photo",))
+            except Exception as exc:
+                self._prepared = None
+                self._set_message(f"Couldn't preview that file: {exc}", error=True)
+                self._draw_home_screen(c)
+        # The knob sits alongside the screen and in front of the ivory deck.
+        self._draw_knob(c)
+
+    def _draw_knob(self, c: tk.Canvas) -> None:
+        """The silver bezel and ivory cap of the volume knob, in local preview art."""
+        cx, cy, radius = KNOB_CX, KNOB_CY, KNOB_RADIUS
+        tags = ("lcd_knob",)
+        c.create_oval(cx - radius - 2, cy - radius + 4, cx + radius + 2,
+                      cy + radius + 5, fill="#C3BAAA", outline="", tags=tags)
+        c.create_oval(cx - radius - 1, cy - radius - 1, cx + radius + 1,
+                      cy + radius + 1, fill="#576367", outline="#313C40",
+                      width=1, tags=tags)
+        c.create_oval(cx - radius + 2, cy - radius + 2, cx + radius - 2,
+                      cy + radius - 2, fill="#8D9DA2", outline="#D5DCD8",
+                      width=1, tags=tags)
+        c.create_oval(cx - radius + 6, cy - radius + 6, cx + radius - 6,
+                      cy + radius - 6, fill="#BDC4BC", outline="#65777D",
+                      width=1.4, tags=tags)
+        c.create_oval(cx - radius + 9, cy - radius + 9, cx + radius - 9,
+                      cy + radius - 9, fill="#DDDCCF", outline="#F4F0E4",
+                      width=1.1, tags=tags)
+        c.create_oval(cx - radius + 12, cy - radius + 12, cx + radius - 12,
+                      cy + radius - 12, fill="#EEE8D8", outline="#FBF7EC",
+                      width=1, tags=tags)
+        c.create_arc(cx - radius + 14, cy - radius + 14, cx + radius - 14,
+                     cy + radius - 14, start=205, extent=130, style="arc",
+                     outline="#CEC5AF", width=1.2, tags=tags)
+        c.create_arc(cx - radius + 10, cy - radius + 10, cx + radius - 10,
+                     cy + radius - 10, start=112, extent=74, style="arc",
+                     outline="#F8F6EA", width=1.4, tags=tags)
 
     def _draw_home_screen(self, c: tk.Canvas) -> None:
-        """An explicit illustration of the keyboard's clock / status page."""
+        """The stock clock / status page, matching the keyboard's LCD layout."""
         x1, y1, x2, y2 = SCREEN_X, SCREEN_Y, SCREEN_X + SCREEN_W, SCREEN_Y + SCREEN_H
-        c.create_rectangle(x1, y1, x2, y2, fill="#0B2028", outline="")
-        c.create_polygon(x1, y1, x2, y1, x2, y1 + 56, x1, y1 + 86,
-                         fill="#10333B", outline="")
-        c.create_oval(x1 + 248, y1 - 110, x2 + 90, y1 + 205, outline="#18454A", width=26)
-        c.create_text(x1 + 17, y1 + 14, anchor="nw", text="YUNZII", fill="#8AD9D4",
-                      font=self.font_lcd)
-        c.create_text(x2 - 17, y1 + 15, anchor="ne", text="BATTERY  87%", fill="#8FDCC3",
-                      font=self.font_small)
+        # A barely-there green-tinted glass gradient instead of a bright HUD.
+        bands = 12
+        for index in range(bands):
+            band_y1 = y1 + SCREEN_H * index / bands
+            band_y2 = y1 + SCREEN_H * (index + 1) / bands
+            colour = blend(LCD_BG_TOP, LCD_BG_BOTTOM, index / (bands - 1))
+            c.create_rectangle(x1, band_y1, x2, band_y2, fill=colour, outline="",
+                               tags=("lcd_home", "lcd_home_bg"))
+        # A soft diagonal reflection across the glossy cover glass.
+        c.create_polygon(x1 + 5, y1, x1 + 154, y1, x1 + 52, y2, x1, y2,
+                         x1, y1 + 25, fill="#0C1B1B", outline="",
+                         tags=("lcd_home", "lcd_home_bg"))
+
+        # Date and clock follow this PC, just like a live local illustration.
         now = datetime.now()
-        c.create_text((x1 + x2) / 2, y1 + 112, text=now.strftime("%H:%M"), fill=TEXT,
-                      font=self.font_clock)
-        date_text = now.strftime("%a  ·  %d %b %Y").upper()
-        c.create_text((x1 + x2) / 2, y1 + 174, text=date_text, fill="#A9C8C8",
-                      font=self.font_label)
-        c.create_line(x1 + 30, y1 + 201, x2 - 30, y1 + 201, fill="#244850")
-        pills = (("CAPS", "#20494C", "#A4E3DA"), ("WIN", "#234353", "#B2DAEE"),
-                 ("USB-C", "#224739", "#A5E3C5"))
-        for index, (label, fill, fg) in enumerate(pills):
-            bx1 = x1 + 62 + index * 108
-            rounded(c, bx1, y1 + 213, bx1 + 92, y1 + 241, 8, fill=fill, outline="")
-            c.create_text(bx1 + 46, y1 + 227, text=label, fill=fg, font=self.font_small)
+        c.create_text(x1 + 24, y1 + 19, anchor="nw", text=now.strftime("%m/%d"),
+                      fill=LCD_TEXT, font=self.font_date,
+                      tags=("lcd_home", "lcd_home_text"))
+        c.create_text(x1 + 192, y1 + 119, text=now.strftime("%H:%M"), fill=LCD_TEXT,
+                      font=self.font_clock,
+                      tags=("lcd_home", "lcd_home_text", "lcd_home_clock"))
+
+        # Battery: five mint bars inside a thin outline, followed by a cyan bolt.
+        tag = ("lcd_home", "lcd_home_battery")
+        bat_x, bat_y, bat_w, bat_h = x1 + 288, y1 + 32, 44, 21
+        halo = blend(LCD_MINT, LCD_BG_TOP, 0.62)
+        rounded(c, bat_x - 2, bat_y - 2, bat_x + bat_w + 6, bat_y + bat_h + 2,
+                7, fill="", outline=halo, width=4, tag=tag)
+        rounded(c, bat_x, bat_y, bat_x + bat_w, bat_y + bat_h, 5, fill="",
+                outline=LCD_MINT, width=1.9, tag=tag)
+        rounded(c, bat_x + bat_w - 1, bat_y + 6, bat_x + bat_w + 4, bat_y + 15,
+                1.8, fill=LCD_MINT, outline="", width=0, tag=tag)
+        for index in range(5):
+            bar_x = bat_x + 8 + index * 5.9
+            c.create_rectangle(bar_x, bat_y + 4, bar_x + 4.1, bat_y + bat_h - 4,
+                               fill=LCD_MINT, outline="", tags=tag)
+        bolt_x, bolt_y = bat_x + 55, bat_y - 5
+        points = (bolt_x + 11, bolt_y, bolt_x, bolt_y + 15, bolt_x + 7, bolt_y + 15,
+                  bolt_x + 5, bolt_y + 26, bolt_x + 18, bolt_y + 11,
+                  bolt_x + 10, bolt_y + 11)
+        c.create_polygon(points, fill=LCD_CYAN, outline="#A6F5FF", width=1,
+                         tags=("lcd_home", "lcd_home_battery"))
+
+        # Four status boxes along the bottom: lock, A, 2.4G and WIN.
+        box_w, box_h, gap = 54, 45, 28
+        box_y1 = y1 + 164
+        box_y2 = box_y1 + box_h
+        start_x = x1 + (SCREEN_W - (4 * box_w + 3 * gap)) / 2
+        for index, label in enumerate(("lock", "A", "2.4G", "WIN")):
+            bx1 = start_x + index * (box_w + gap)
+            bx2 = bx1 + box_w
+            cx, cy = (bx1 + bx2) / 2, (box_y1 + box_y2) / 2
+            bright = index >= 2
+            fg = (LCD_MINT, LCD_CYAN)[index - 2] if bright else (LCD_LOCK, LCD_A)[index]
+            box_tags = ("lcd_home", "lcd_home_status")
+            if bright:
+                glow = blend(fg, LCD_BG_BOTTOM, 0.55)
+                rounded(c, bx1 - 2, box_y1 - 2, bx2 + 2, box_y2 + 2, 10,
+                        fill="", outline=glow, width=4.2, tag=box_tags)
+            rounded(c, bx1, box_y1, bx2, box_y2, 8, fill="", outline=fg,
+                    width=2.1, tag=box_tags)
+            if index == 0:
+                # Padlock: shackle, body and four short ribs.
+                c.create_arc(cx - 5.5, cy - 13, cx + 5.5, cy + 2, start=0,
+                             extent=180, style="arc", outline=fg, width=1.7,
+                             tags=box_tags)
+                rounded(c, cx - 8.5, cy - 3, cx + 8.5, cy + 10, 2.6, fill="",
+                        outline=fg, width=1.7, tag=box_tags)
+                for offset in (-4.5, -1.5, 1.5, 4.5):
+                    c.create_line(cx + offset, cy + 1, cx + offset, cy + 6.5,
+                                  fill=fg, width=1.2, tags=box_tags)
+            elif index == 1:
+                c.create_text(cx, cy - 0.5, text="A", fill=fg, font=self.font_lock,
+                              tags=("lcd_home", "lcd_home_text", "lcd_home_status_text"))
+            else:
+                c.create_text(cx, cy - 0.5, text=label, fill=fg, font=self.font_lcd,
+                              tags=("lcd_home", "lcd_home_text", "lcd_home_status_text"))
 
     def _draw_status_text(self, snapshot: dict[str, Any], *, busy: bool) -> tuple[str, str]:
         if busy:
@@ -642,8 +755,27 @@ class LcdDialog:
         self._box("done", done_box, not busy)
 
         self._schedule_animation(busy=busy)
+        self._schedule_home_clock(busy=busy)
 
     # ----- local GIF preview ------------------------------------------------
+
+    def _schedule_home_clock(self, *, busy: bool) -> None:
+        """Keep the illustrated home screen's minutes in sync while it is shown."""
+        if self._home_after_id is not None:
+            try:
+                self.window.after_cancel(self._home_after_id)
+            except tk.TclError:
+                pass
+            self._home_after_id = None
+        if self._closed or busy or self._prepared is not None:
+            return
+        self._home_after_id = self.window.after(1000, self._tick_home_clock)
+
+    def _tick_home_clock(self) -> None:
+        self._home_after_id = None
+        if self._closed or self.app.lcd_busy or self._prepared is not None:
+            return
+        self._redraw()
 
     def _schedule_animation(self, *, busy: bool) -> None:
         if self._anim_after_id is not None:
@@ -706,6 +838,12 @@ class LcdDialog:
             except tk.TclError:
                 pass
             self._anim_after_id = None
+        if self._home_after_id is not None:
+            try:
+                self.window.after_cancel(self._home_after_id)
+            except tk.TclError:
+                pass
+            self._home_after_id = None
         try:
             self.window.destroy()
         finally:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from datetime import datetime as RealDateTime
 from pathlib import Path
 import tempfile
 import time
@@ -231,6 +232,47 @@ class FeatureUiTests(ui_helpers.TkTestCase):
         settings.close()
         dialog.close()
         self.assertIsNone(app._settings_dialog)
+        self.assertIsNone(app._lcd_dialog)
+
+    def test_lcd_home_preview_matches_the_physical_clock_and_status_layout(self):
+        app, _service = self.make_feature_demo()
+        clock = [RealDateTime(2026, 12, 25, 12, 14, 59)]
+        with mock.patch("yunzii_light.lcd_ui.datetime") as fake_datetime:
+            fake_datetime.now.side_effect = lambda: clock[0]
+            app.open_lcd_dialog()
+            dialog = app._lcd_dialog
+            dialog.window.withdraw()
+
+            text = " ".join(self.texts(dialog.canvas))
+            self.assertIn("12/25", text)
+            self.assertIn("12:14", text)
+            self.assertIn("2.4G", text)
+            self.assertIn("WIN", text)
+            self.assertNotIn("YUNZII", text)
+            self.assertNotIn("87%", text)
+            self.assertNotIn("CAPS", text)
+            self.assertEqual(len(dialog.canvas.find_withtag("lcd_home_clock")), 1)
+            self.assertGreaterEqual(len(dialog.canvas.find_withtag("lcd_home_status")), 4)
+            self.assertGreaterEqual(len(dialog.canvas.find_withtag("lcd_knob")), 1)
+            self.assertIsNotNone(dialog._home_after_id, "home clock should refresh on its own")
+
+            clock[0] = RealDateTime(2026, 12, 25, 12, 15, 0)
+            self.assertTrue(ui_helpers.pump_until(
+                self.root,
+                lambda: "12:15" in " ".join(self.texts(dialog.canvas)),
+                2.0,
+            ))
+            self.assertIsNotNone(dialog._home_after_id)
+
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "photo.png"
+                Image.new("RGB", (160, 96), (40, 100, 150)).save(path)
+                self.assertTrue(dialog.load_picture(path))
+            self.assertIsNone(dialog._home_after_id)
+            self.assertNotIn("12:15", " ".join(self.texts(dialog.canvas)))
+            self.assertEqual(len(dialog.canvas.find_withtag("lcd_photo")), 1)
+            self.assertGreaterEqual(len(dialog.canvas.find_withtag("lcd_knob")), 1)
+            dialog.close()
         self.assertIsNone(app._lcd_dialog)
 
     def test_lcd_dialog_prepares_and_sends_a_real_picture_job(self):

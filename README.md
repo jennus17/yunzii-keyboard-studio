@@ -4,8 +4,10 @@ A focused Windows desktop app for the **YUNZII B75 PRO MAX** keyboard. Control
 the stock RGB lighting — 20 effects, color, brightness, and speed — and
 customize the keyboard's built-in **160 × 96 LCD**: send your own picture or
 GIF, switch its screen, sync its clock, and clear a stored picture. Version
-1.2 also keeps the notification-area controls, optional Windows startup, and a
-preview rotary knob that follows Windows master volume.
+1.2 also added the notification-area controls, optional Windows startup, and a
+preview rotary knob that follows Windows master volume. Version 1.2.1 brings
+the LCD preview in line with the physical keyboard's dark clock-and-status
+screen, set into its ivory deck beside the rotary knob.
 
 The old preview-only keycap editor has been **removed**. Customizing the
 preview's fake keycaps is not the same as customizing the keyboard's LCD. The
@@ -88,11 +90,21 @@ automatically. **F5** asks it to look again immediately.
 ### Customize the keyboard LCD
 
 Connect over USB-C and click **Customize LCD** in the main header (it is also
-available in **Settings** and the tray menu). The light-blue panel at the top
-is a local preview of the LCD; it does not send anything until you click
-**Send to LCD**.
+available in **Settings** and the tray menu). The preview at the top is a local
+illustration; it does not send anything until you click **Send to LCD**.
 
-![The real LCD customizer with a prepared picture](docs/lcd-customizer.png)
+The Home view is modeled on the B75 PRO MAX's built-in screen: a near-black
+display beside the ivory rotary knob, with the date at top left, the clock in
+the middle, a green battery glyph and cyan charging bolt at top right, and the
+lock, **A**, **2.4G**, and **WIN** indicators along the bottom. Its date and
+clock follow this PC's local date and time and refresh while the window is
+open; the battery and status glyphs are a static illustration, not a live
+readout of the keyboard. The picture and GIF views use the same hardware-style
+frame while previewing the content you are about to send.
+
+![The photo-inspired LCD Home preview with live date and clock](docs/lcd-home.png)
+
+![The LCD customizer with a prepared picture](docs/lcd-customizer.png)
 
 - **Choose picture…** opens a still image (PNG, JPEG, BMP, WebP, or TIFF).
   **Choose GIF…** opens an animated GIF. You can also try the built-in demo
@@ -214,9 +226,10 @@ On the development machine:
   covered by the automated test suite. Windows startup is tested with a real
   per-user registry entry under a separate test value name; the settings,
   startup, and volume interactions have also been rendered in the GUI.
-- The single-file v1.2 executable is built with PyInstaller and smoke-tested.
-  Version 1.2.0 is the LCD release. It retains the tray, startup, and volume
-  features added in 1.1.
+- The single-file v1.2.1 executable is built with PyInstaller and smoke-tested.
+  Version 1.2.1 refines the Home preview to match the physical clock-and-status
+  screen. It retains the LCD customization from 1.2 and the tray, startup, and
+  volume features added in 1.1.
 
 Only the B75 PRO MAX's stock lighting and LCD are targeted. Reflashed firmware,
 other YUNZII models, vendor cloud features, and Bluetooth/2.4G transfers are
@@ -249,7 +262,7 @@ preview reports volume as unavailable.
 
 ```powershell
 python -m pip install -r requirements-dev.txt
-python -m unittest discover -s tests -t . -v    # 111 tests
+python -m unittest discover -s tests -t . -v    # 112 tests
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
 
