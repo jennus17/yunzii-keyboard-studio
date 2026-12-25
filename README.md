@@ -109,14 +109,17 @@ require the optional [hybrid firmware](#firmware-per-key-colors-and-automatic-us
 With a hybrid keyboard connected:
 
 1. In **Select** mode, click a key to edit it. Its name, color chip, and hex
-   value appear on the right. Type a hex color and press **Enter**, choose one
-   of the ten palette colors, apply a quick palette, or use **Clear this key**.
+   value appear on the right. Drag the **Hue** and **Saturation** sliders for
+   fine color control, type a hex color and press **Enter**, choose one of the
+   ten palette colors, apply a quick palette, or use **Clear this key**.
 2. Switch **Tool** to **Paint** to color directly on the keyboard canvas. Click
    for one dab, or hold and drag for a stroke. The hit target follows the visible
    keycap, including its rounded corners; gaps and margins do not paint the
    wrong key. Fast drags fill in keys crossed between pointer samples. In Paint
-   mode, a palette color or hex value sets the brush without changing the draft;
-   **Fill all keys** applies the brush to all 81 keys.
+   mode, the Hue and Saturation sliders, a palette color, or a hex value set the
+   brush without changing the draft; **Fill all keys** applies the brush to all
+   81 keys. Hue and Saturation update the color live, preserve its brightness,
+   and work on an unlit key too.
 3. **Quick palettes** replace the draft with a gradient: **Aurora, Sunset,
    Lagoon, Rainbow, Ember, Sakura, Ocean, Neon, Candy, Forest, Twilight, or
    Frost**. **Clear all** turns the draft black. These actions do not save.
@@ -162,7 +165,10 @@ Settings. The preview is local; nothing is sent until you press **Send to LCD**.
   **Fast · 48 frames** (default) and **Full · 160 frames**. Long GIFs are
   sampled evenly; changing the frame cap updates the suggested FPS to preserve
   overall duration. Upload speed depends on the keyboard's mandatory settling
-  delays, so full-length GIFs take substantially longer.
+  delays, so full-length GIFs take substantially longer. The local preview
+  caches its resized frames, advances on a steady clock, and keeps that clock
+  across loop boundaries and redraws, so the preview does not hitch at the loop
+  or restart after a hover. Other HID status checks run in the background.
 - **Send to LCD** replaces the stored picture or GIF and switches to that page.
   A GIF upload can be cancelled; cancellation happens between packets, so the
   stored animation may be incomplete — send it again or clear it first.
@@ -321,7 +327,8 @@ Shortcut changes use VIA dynamic-keymap commands.
 - Picture/GIF uploads and shortcut writes are covered by protocol, simulated-HID,
   and UI tests; the upstream LCD project documents still-picture upload as
   hardware-confirmed. The app never flashes firmware.
-- Per-key mapping, rendered LED-to-key placement for all 81 keys, VialRGB
+- Per-key mapping, hue and saturation brush/key edits, rendered LED-to-key
+  placement for all 81 keys, VialRGB
   framing, readback, save/discard, exact pointer hit-testing, gap rejection,
   fast-stroke interpolation, the saved-mix library entry, and stock-firmware
   refusal are covered by automated tests.
@@ -330,7 +337,7 @@ Shortcut changes use VIA dynamic-keymap commands.
   keyboard. The packaged app was also smoke-tested with real pointer input in
   demo mode: Paint → drag → palette → Fill all → Save → ordinary pattern →
   Saved per-key mix.
-- Automated suite: **188 tests**. The single-file executable is built with
+- Automated suite: **193 tests**. The single-file executable is built with
   PyInstaller; the build verifies the real `hidapi` backend imports before
   packaging.
 - Other YUNZII models, other firmware variants, vendor cloud features, and
@@ -368,7 +375,7 @@ Shortcut changes use VIA dynamic-keymap commands.
 
 ```powershell
 python -m pip install -r requirements-dev.txt
-python -m unittest discover -s tests -t . -v    # 188 tests
+python -m unittest discover -s tests -t . -v    # 193 tests
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
 

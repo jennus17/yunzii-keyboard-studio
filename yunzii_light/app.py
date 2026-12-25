@@ -289,6 +289,12 @@ class LightStudioApp:
                 self.volume_provider.close()
             except Exception:
                 pass
+        close_indicators = getattr(self.indicator_provider, "close", None)
+        if callable(close_indicators):
+            try:
+                close_indicators()
+            except Exception:
+                pass
         try:
             self.service.close(timeout=1.5)
         finally:

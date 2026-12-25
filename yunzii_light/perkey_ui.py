@@ -10,11 +10,11 @@ from typing import Any, Callable
 
 from . import perkey
 from .art import draw_keyboard, rgb_hex, rounded
-from .colorutil import hex_to_hsv, hsv_to_rgb, palette_hsv, parse_hex, state_hex
+from .colorutil import hex_to_hsv, hsv_to_rgb, mix_rgb, palette_hsv, parse_hex, state_hex, state_rgb
 from .constants import PALETTE, LightState
 from .indicator_status import IndicatorState
 
-WIDTH, HEIGHT = 1040, 810
+WIDTH, HEIGHT = 1040, 872
 
 BG = "#070B12"
 CARD = "#0D1725"
@@ -28,16 +28,21 @@ ACCENT_TEXT = "#FFC08F"
 SUCCESS = "#67DDB0"
 DANGER = "#FF9299"
 
-PREVIEW_CARD = (20, 86, 642, 518)
-SIDE_CARD = (654, 86, 1020, 518)
-PALETTE_CARD = (20, 530, 1020, 738)
+PREVIEW_CARD = (20, 86, 642, 580)
+SIDE_CARD = (654, 86, 1020, 580)
+PALETTE_CARD = (20, 592, 1020, 800)
 KEY_LEFT, KEY_TOP, KEY_UNIT = 50, 139, 33.0
 PRESET_COLUMNS, PRESET_WIDTH, PRESET_GAP = 6, 150, 10
-PRESET_TOP, PRESET_HEIGHT, PRESET_ROW_GAP = 562, 44, 8
+PRESET_TOP, PRESET_HEIGHT, PRESET_ROW_GAP = 624, 44, 8
 
 ROW_X = (703, 762, 821, 880, 939)
-ROW_Y = (294, 350)
+ROW_Y = (372, 424)
 HEX_BOX = (678, 204, 838, 240)
+HS_X0, HS_X1 = 690, 982
+HUE_Y, SATURATION_Y = 276, 317
+HSLIDER_GRADIENT = tuple(
+    rgb_hex(state_rgb(int(round(i / 35 * 255)), 205, 225)) for i in range(36)
+)
 
 
 class PerkeyDialog:
@@ -59,6 +64,7 @@ class PerkeyDialog:
         self._dragging = False
         self._drag_last_key: int | None = None
         self._drag_last_point: tuple[float, float] | None = None
+        self._slider_drag: str | None = None
         self._busy = bool(getattr(app, "perkey_busy", False))
         self._message = ""
         self._message_error = False
@@ -277,6 +283,7 @@ class PerkeyDialog:
             self._dragging = False
             self._drag_last_key = None
             self._drag_last_point = None
+            self._slider_drag = None
             self._hex_error = ""
             self._message = ""
             self._message_error = False
@@ -290,11 +297,66 @@ class PerkeyDialog:
         if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(perkey.KEYS):
             return False
         self._selected_key = index
+        self._slider_drag = None
         self._hex_error = ""
         self._adopt_brush()
         self._refresh_hex(force=True)
         self._redraw()
         return True
+
+    def set_hue(self, value: int) -> bool:
+        """Set hue (0–255) on the selected key or the active paint brush."""
+        return self._set_hs("hue", value)
+
+    def set_saturation(self, value: int) -> bool:
+        """Set saturation (0–255) on the selected key or the active brush."""
+        return self._set_hs("saturation", value)
+
+    def _set_hs(self, field: str, value: int) -> bool:
+        if (
+            field not in ("hue", "saturation")
+            or isinstance(value, bool)
+            or not isinstance(value, int)
+            or not 0 <= value <= 255
+            or not self._can_edit()
+        ):
+            return False
+        hue, saturation, brightness = self._active_color()
+        if brightness == 0:
+            # An off key/brush has no visible hue to adjust. Give the first
+            # move a visible result; the full range of both sliders still
+            # remains available for every subsequent adjustment.
+            brightness = 245
+            if field == "hue" and saturation == 0:
+                saturation = 255
+        color = (
+            value if field == "hue" else hue,
+            value if field == "saturation" else saturation,
+            brightness,
+        )
+        self._hex_error = ""
+        if self._tool == "paint":
+            self._brush = color  # type: ignore[assignment]
+            self._message = "Brush updated. Click or drag across keys to paint."
+            self._message_error = False
+            self._refresh_hex(force=True)
+            self._redraw()
+        else:
+            self._paint(color)
+        return True
+
+    def _active_color(self) -> perkey.HSVColor:
+        if self._tool == "paint":
+            return self._brush
+        return perkey.key_color(self._draft, self._selected_key)
+
+    def _set_hs_from_x(self, field: str, x: float) -> None:
+        fraction = max(0.0, min(1.0, (x - HS_X0) / float(HS_X1 - HS_X0)))
+        value = int(round(fraction * 255))
+        if field == "hue":
+            self.set_hue(value)
+        elif field == "saturation":
+            self.set_saturation(value)
 
     def _paint_at(self, index: int, color: perkey.HSVColor) -> bool:
         if not self._can_edit() or not 0 <= index < len(perkey.KEYS):
@@ -438,6 +500,13 @@ class PerkeyDialog:
     # ----- mouse / hex entry ---------------------------------------------
 
     def _on_press(self, event: tk.Event) -> None:
+        for field in ("hue", "saturation"):
+            box = self.hit_boxes.get(field)
+            if box is not None and self._contains(event.x, event.y, box):
+                self.canvas.focus_set()
+                self._slider_drag = field
+                self._set_hs_from_x(field, event.x)
+                return
         key = self.key_at_canvas(event.x, event.y)
         if key is not None:
             self.canvas.focus_set()
@@ -461,6 +530,9 @@ class PerkeyDialog:
         self._paint_at(key, self._brush)
 
     def _on_drag(self, event: tk.Event) -> None:
+        if self._slider_drag is not None:
+            self._set_hs_from_x(self._slider_drag, event.x)
+            return
         if not self._dragging:
             return
         end = (float(event.x), float(event.y))
@@ -483,6 +555,7 @@ class PerkeyDialog:
         self._dragging = False
         self._drag_last_key = None
         self._drag_last_point = None
+        self._slider_drag = None
 
     def _on_motion(self, event: tk.Event) -> None:
         if self._dragging:
@@ -614,6 +687,53 @@ class PerkeyDialog:
         if enabled:
             self.hit_boxes[action] = box
 
+    def _draw_hs_slider(
+        self,
+        field: str,
+        label: str,
+        label_y: float,
+        cy: float,
+        color: perkey.HSVColor,
+        editable: bool,
+    ) -> None:
+        c = self.canvas
+        hue, saturation, _value = color
+        value = hue if field == "hue" else saturation
+        text_color = MUTED if editable else DIM
+        c.create_text(678, label_y, text=label, anchor="w", fill=text_color,
+                      font=self.font_overline, tags=("ui",))
+        amount = f"{int(round(hue * 360 / 256))}°" if field == "hue" else f"{int(round(saturation * 100 / 255))}%"
+        c.create_text(996, label_y, text=amount, anchor="e", fill=TEXT if editable else DIM,
+                      font=self.font_label, tags=("ui",))
+        rounded(c, HS_X0 - 0.5, cy - 4.5, HS_X1 + 0.5, cy + 4.5, 4.5,
+                fill="#090F19", outline="#2B3F57", width=1, tag=("ui",))
+        if field == "hue":
+            gradient = HSLIDER_GRADIENT
+        else:
+            gradient = tuple(
+                rgb_hex(hsv_to_rgb(hue, int(round(i / 35 * 255)), 245)) for i in range(36)
+            )
+        inner0, inner1 = HS_X0 + 3, HS_X1 - 3
+        segment = (inner1 - inner0) / len(gradient)
+        for index, color_hex in enumerate(gradient):
+            fill = color_hex
+            if not editable:
+                mixed = mix_rgb(parse_hex(color_hex), parse_hex(CARD), 0.5)
+                fill = rgb_hex(mixed)
+            left = inner0 + index * segment
+            c.create_rectangle(left, cy - 2.2, left + segment + 0.8, cy + 2.2,
+                               fill=fill, outline="", tags=("ui",))
+        cx = HS_X0 + max(0, min(255, value)) / 255.0 * (HS_X1 - HS_X0)
+        hovered = self._hover == field or self._slider_drag == field
+        thumb = ACCENT if hovered and editable else ("#F4F8FD" if editable else "#6B7D95")
+        c.create_oval(cx - 7.2, cy - 7.2, cx + 7.2, cy + 7.2, fill="#050910", outline="", tags=("ui",))
+        c.create_oval(cx - 6.5, cy - 6.5, cx + 6.5, cy + 6.5, fill=thumb,
+                      outline="#1A2637" if editable else "#273448", width=1.5, tags=("ui",))
+        c.create_oval(cx - 2.1, cy - 2.1, cx + 2.1, cy + 2.1,
+                      fill="#172235" if editable else "#33445B", outline="", tags=("ui",))
+        if editable:
+            self.hit_boxes[field] = (678, cy - 17, 998, cy + 17)
+
     def _redraw(self) -> None:
         if self._closed:
             return
@@ -679,12 +799,12 @@ class PerkeyDialog:
             hint = "Painting: click a key or drag across keys. Pick a palette color to change the brush."
         else:
             hint = "Click a key to select it, or choose Paint and drag across keys."
-        c.create_text(44, 424, text=hint, anchor="w", fill=ACCENT_TEXT if self._tool == "paint" else MUTED,
+        c.create_text(44, 468, text=hint, anchor="w", fill=ACCENT_TEXT if self._tool == "paint" else MUTED,
                       font=self.font_small, tags=("ui",))
         count = sum(1 for i in range(len(perkey.KEYS)) if perkey.key_color(self._draft, i) != (0, 0, 0))
-        c.create_text(44, 449, text=f"{count:02d} of 81 keys painted", anchor="w", fill=DIM,
+        c.create_text(44, 495, text=f"{count:02d} of 81 keys painted", anchor="w", fill=DIM,
                       font=self.font_small, tags=("ui",))
-        c.create_text(618, 484, text="Preview only · actual LEDs may look different", anchor="e",
+        c.create_text(618, 558, text="Preview only · actual LEDs may look different", anchor="e",
                       fill=DIM, font=self.font_small, tags=("ui",))
         if not self._available or not self._loaded:
             self._render_blocker()
@@ -744,7 +864,10 @@ class PerkeyDialog:
         edge = DANGER if self._hex_error else ("#4D6B8E" if editable else "#243449")
         rounded(c, *HEX_BOX, 8, fill=DEEP, outline=edge, width=1.2, tag=("ui",))
 
-        c.create_text(678, 262, text="COLOR PALETTE", anchor="w", fill=MUTED, font=self.font_overline, tags=("ui",))
+        self._draw_hs_slider("hue", "HUE", 255, HUE_Y, color, editable)
+        self._draw_hs_slider("saturation", "SATURATION", 298, SATURATION_Y, color, editable)
+
+        c.create_text(678, 344, text="COLOR PALETTE", anchor="w", fill=MUTED, font=self.font_overline, tags=("ui",))
         for index, named in enumerate(PALETTE):
             col, row = index % 5, index // 5
             px, py = ROW_X[col], ROW_Y[row]
@@ -766,20 +889,20 @@ class PerkeyDialog:
             c.create_text(px, py + 23, text=("Orange" if named.name == "Tangerine" else named.name), anchor="center",
                           fill=MUTED if editable else DIM, font=("Segoe UI", 7), tags=("ui",))
 
-        self._button("clear_key", "Clear this key", (678, 418, 832, 458), enabled=editable, small=True)
-        self._button("fill_all", "Fill all keys", (842, 418, 996, 458), enabled=editable, small=True)
+        self._button("clear_key", "Clear this key", (678, 474, 832, 514), enabled=editable, small=True)
+        self._button("fill_all", "Fill all keys", (842, 474, 996, 514), enabled=editable, small=True)
         if painting:
             side_hint = "Click or drag across keys to paint. Release the mouse to finish a stroke."
         else:
             side_hint = "Select a key, then a palette color to paint it. Use Paint for freehand."
-        c.create_text(678, 474, text=side_hint,
+        c.create_text(678, 535, text=side_hint,
                       anchor="nw", width=318, fill=DIM, font=self.font_small, tags=("ui",))
 
     def _render_palettes(self, editable: bool) -> None:
         c = self.canvas
         rounded(c, *PALETTE_CARD, 18, fill=CARD, outline=CARD_EDGE, width=1.2, tag=("ui",))
-        c.create_text(44, 548, text="QUICK PALETTES", anchor="w", fill=MUTED, font=self.font_overline, tags=("ui",))
-        c.create_text(996, 548, text="Apply a gradient across all 81 keys", anchor="e", fill=DIM,
+        c.create_text(44, 610, text="QUICK PALETTES", anchor="w", fill=MUTED, font=self.font_overline, tags=("ui",))
+        c.create_text(996, 610, text="Apply a gradient across all 81 keys", anchor="e", fill=DIM,
                       font=self.font_small, tags=("ui",))
         for index, name in enumerate(perkey.PRESET_NAMES):
             row, col = divmod(index, PRESET_COLUMNS)
@@ -805,14 +928,14 @@ class PerkeyDialog:
             if editable:
                 self.hit_boxes[f"preset:{index}"] = box
 
-        c.create_line(44, 676, 996, 676, fill="#1F3045", width=1, tags=("ui",))
+        c.create_line(44, 738, 996, 738, fill="#1F3045", width=1, tags=("ui",))
         status, status_color = self._status_line(editable)
-        c.create_text(44, 693, text=status, anchor="w", fill=status_color if editable or self._message_error else MUTED,
+        c.create_text(44, 755, text=status, anchor="w", fill=status_color if editable or self._message_error else MUTED,
                       font=self.font_body, tags=("ui",))
         if self._hex_error:
-            c.create_text(44, 716, text=self._hex_error, anchor="w", fill=DANGER, font=self.font_small, tags=("ui",))
+            c.create_text(44, 778, text=self._hex_error, anchor="w", fill=DANGER, font=self.font_small, tags=("ui",))
         else:
-            c.create_text(44, 716, text="Edits stay on this PC until you press Save to keyboard.",
+            c.create_text(44, 778, text="Edits stay on this PC until you press Save to keyboard.",
                           anchor="w", fill=DIM, font=self.font_small, tags=("ui",))
 
     def _status_line(self, editable: bool) -> tuple[str, str]:
@@ -831,12 +954,12 @@ class PerkeyDialog:
 
     def _render_footer(self, editable: bool) -> None:
         c = self.canvas
-        c.create_text(24, 773, text="Your mix is stored on the keyboard, not on this PC.", anchor="w",
+        c.create_text(24, 835, text="Your mix is stored on the keyboard, not on this PC.", anchor="w",
                       fill=DIM, font=self.font_small, tags=("ui",))
-        self._button("clear_all", "Clear all", (488, 752, 588, 792), enabled=editable, small=True)
-        self._button("discard", "Discard edits", (600, 752, 728, 792), enabled=not self._busy and (self.dirty or bool(self._message)), small=True)
-        self._button("save", "Save to keyboard", (740, 752, 900, 792), primary=True, enabled=editable)
-        self._button("done", "Done", (912, 752, 1018, 792), enabled=not self._busy)
+        self._button("clear_all", "Clear all", (488, 814, 588, 854), enabled=editable, small=True)
+        self._button("discard", "Discard edits", (600, 814, 728, 854), enabled=not self._busy and (self.dirty or bool(self._message)), small=True)
+        self._button("save", "Save to keyboard", (740, 814, 900, 854), primary=True, enabled=editable)
+        self._button("done", "Done", (912, 814, 1018, 854), enabled=not self._busy)
 
     # ----- lifecycle ------------------------------------------------------
 

@@ -6,7 +6,7 @@ import unittest
 from types import SimpleNamespace
 
 from tests import test_ui as ui_helpers
-from yunzii_light import perkey
+from yunzii_light import perkey, perkey_ui
 from yunzii_light.colorutil import hsv_to_rgb, palette_hsv, state_hex
 from yunzii_light.constants import PALETTE
 
@@ -294,7 +294,7 @@ class PerkeyDialogTests(ui_helpers.TkTestCase):
             boxes.append(box)
             self.assertGreaterEqual(box[0], 20)
             self.assertLessEqual(box[2], 1020)
-            self.assertLessEqual(box[3], 738)
+            self.assertLessEqual(box[3], 800)
         for index, a in enumerate(boxes):
             for b in boxes[index + 1:]:
                 overlap = a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
@@ -305,6 +305,87 @@ class PerkeyDialogTests(ui_helpers.TkTestCase):
         self.assertIn("Frost", dialog._message)
         self.assertIn("save", dialog.hit_boxes)
 
+    def test_hue_and_saturation_sliders_adjust_only_the_selected_key(self):
+        app, service = self.make_demo()
+        dialog = self.open_dialog()
+        dialog.select_key(29)  # Q
+        before = dialog.draft
+        start = perkey.key_color(before, 29)
+        saved_before = tuple(app._perkey_colors)
+        self.assertIn("hue", dialog.hit_boxes)
+        self.assertIn("saturation", dialog.hit_boxes)
+        texts = canvas_texts(dialog)
+        self.assertIn("HUE", texts)
+        self.assertIn("SATURATION", texts)
+        self.assertIn(f"{int(round(start[0] * 360 / 256))}°", texts)
+        self.assertIn(f"{int(round(start[1] * 100 / 255))}%", texts)
+        self.assertFalse(dialog.set_hue(-1))
+        self.assertFalse(dialog.set_saturation(256))
+        self.assertFalse(dialog.set_hue(True))  # bools are not byte values
+
+        hx1, hy1, hx2, hy2 = dialog.hit_boxes["hue"]
+        sx1, sy1, sx2, sy2 = dialog.hit_boxes["saturation"]
+        self.assertLessEqual(hy2, sy1)  # separate, easy-to-hit rows
+        self.assertLessEqual(sy2, dialog.hit_boxes["palette:0"][1])
+        def slider_x(value):
+            return perkey_ui.HS_X0 + (perkey_ui.HS_X1 - perkey_ui.HS_X0) * (value / 255)
+
+        hue_x = slider_x(64)
+        dialog._on_press(SimpleNamespace(x=hue_x, y=(hy1 + hy2) / 2))
+        self.assertEqual(dialog._slider_drag, "hue")
+        dialog._on_release(None)
+        self.assertIsNone(dialog._slider_drag)
+        changed = perkey.key_color(dialog.draft, 29)
+        self.assertEqual(changed, (64, start[1], start[2]))
+        for index in range(len(perkey.KEYS)):
+            if index != 29:
+                self.assertEqual(perkey.key_color(dialog.draft, index),
+                                 perkey.key_color(before, index))
+        self.assertTrue(dialog.dirty)
+        self.assertEqual(tuple(app._perkey_colors), saved_before)
+        self.assertEqual(dialog.hex_entry.get(), state_hex(*changed))
+
+        # Drag the saturation thumb across its track; hue and brightness stay put.
+        sat_x = slider_x(102)
+        dialog._on_press(SimpleNamespace(x=sat_x, y=(sy1 + sy2) / 2))
+        dialog._on_drag(SimpleNamespace(x=slider_x(160), y=(sy1 + sy2) / 2))
+        dialog._on_release(None)
+        dragged = perkey.key_color(dialog.draft, 29)
+        self.assertEqual(dragged[0], 64)
+        self.assertEqual(dragged[1], 160)
+        self.assertEqual(dragged[2], start[2])
+        self.assertNotEqual(changed, dragged)
+
+        # A key that was turned off has no visible saturation yet. Moving hue
+        # still gives immediate feedback instead of a silent all-black change.
+        dialog.select_key(5)
+        dialog._activate("clear_key")
+        self.assertTrue(dialog.set_hue(100))
+        self.assertEqual(perkey.key_color(dialog.draft, 5), (100, 255, 245))
+        dialog._discard()
+        self.assertEqual(dialog.draft, before)
+
+    def test_paint_mode_hue_and_saturation_edit_only_the_brush(self):
+        app, service = self.make_demo()
+        dialog = self.open_dialog()
+        before = dialog.draft
+        self.assertTrue(dialog.set_tool("paint"))
+        dialog._activate("palette:3")  # Lagoon
+        original = dialog._brush
+        self.assertTrue(dialog.set_hue(200))
+        self.assertEqual(dialog._brush, (200, original[1], original[2]))
+        self.assertEqual(dialog.draft, before)
+        self.assertFalse(dialog.dirty)
+        self.assertEqual(dialog.hex_entry.get(), state_hex(*dialog._brush))
+        self.assertIn("Brush updated", dialog._message)
+        self.assertTrue(dialog.set_saturation(80))
+        self.assertEqual(dialog._brush, (200, 80, original[2]))
+        self.assertEqual(dialog.draft, before)
+        texts = canvas_texts(dialog)
+        self.assertIn("PAINT BRUSH", texts)
+        self.assertIn(f"{int(round(200 * 360 / 256))}°", texts)
+        self.assertIn(f"{int(round(80 * 100 / 255))}%", texts)
+
     def test_stock_firmware_disables_paint_fill_and_the_new_tools(self):
         app, service = self.make_demo()
         app._perkey_available = False
@@ -313,11 +394,13 @@ class PerkeyDialogTests(ui_helpers.TkTestCase):
         dialog = self.open_dialog()
         self.assertFalse(dialog.set_tool("paint"))
         self.assertEqual(dialog.tool, "select")
-        for action in ("fill_all", "tool:select", "tool:paint", "preset:11"):
+        for action in ("fill_all", "tool:select", "tool:paint", "preset:11", "hue", "saturation"):
             self.assertNotIn(action, dialog.hit_boxes)
         before = dialog.draft
         dialog._activate("fill_all")
         self.assertEqual(dialog.draft, before)
+        self.assertFalse(dialog.set_hue(50))
+        self.assertFalse(dialog.set_saturation(50))
 
 
 if __name__ == "__main__":

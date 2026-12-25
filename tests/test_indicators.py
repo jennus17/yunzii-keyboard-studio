@@ -1,4 +1,5 @@
 import sys
+import threading
 import time
 import unittest
 from unittest import mock
@@ -131,6 +132,96 @@ class IndicatorProviderTests(unittest.TestCase):
         state = provider.read()
         self.assertIsNone(state.caps_lock)
         self.assertTrue(state.link_24g)
+
+    def test_background_link_scan_does_not_block_reads_and_publishes_when_done(self):
+        started = threading.Event()
+        release = threading.Event()
+        scans = []
+        entries = [{"vendor_id": RECEIVER_VID, "product_id": RECEIVER_PID,
+                    "product_string": "YUNZII B75 PRO MAX 2.4G"}]
+
+        def enumerate_links():
+            scans.append(1)
+            started.set()
+            release.wait(2)
+            return entries
+
+        provider = SystemIndicatorProvider(
+            link_ttl=60,
+            hid_enumerate=enumerate_links,
+            caps_reader=lambda: True,
+            background_links=True,
+        )
+        before = time.monotonic()
+        state = provider.read()
+        self.assertLess(time.monotonic() - before, 0.2)
+        self.assertTrue(started.wait(1))
+        self.assertIsNone(state.link_24g)  # unknown, never a fabricated "off"
+        release.set()
+        deadline = time.monotonic() + 1
+        while provider.read().link_24g is not True and time.monotonic() < deadline:
+            time.sleep(0.005)
+        state = provider.read()
+        self.assertTrue(state.link_24g)
+        self.assertFalse(state.bluetooth)
+        self.assertEqual(len(scans), 1)
+
+    def test_slow_background_scan_is_not_started_twice(self):
+        started = threading.Event()
+        release = threading.Event()
+        scans = []
+
+        def enumerate_links():
+            scans.append(1)
+            started.set()
+            release.wait(2)
+            return []
+
+        provider = SystemIndicatorProvider(
+            link_ttl=60,
+            hid_enumerate=enumerate_links,
+            caps_reader=lambda: False,
+            background_links=True,
+        )
+        provider.read()
+        self.assertTrue(started.wait(1))
+        provider._next_link_scan = 0.0
+        provider.read()
+        self.assertEqual(len(scans), 1)
+        release.set()
+        deadline = time.monotonic() + 1
+        while provider._link_scanning and time.monotonic() < deadline:
+            time.sleep(0.005)
+        self.assertFalse(provider._link_scanning)
+
+    def test_close_waits_for_an_in_flight_background_scan(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        def enumerate_links():
+            started.set()
+            release.wait(2)
+            return []
+
+        provider = SystemIndicatorProvider(
+            link_ttl=60,
+            hid_enumerate=enumerate_links,
+            caps_reader=lambda: False,
+            background_links=True,
+        )
+        provider.read()
+        self.assertTrue(started.wait(1))
+        timer = threading.Timer(0.03, release.set)
+        timer.start()
+        try:
+            before = time.monotonic()
+            provider.close()
+            elapsed = time.monotonic() - before
+            self.assertGreaterEqual(elapsed, 0.02)
+            self.assertFalse(provider._link_scanning)
+        finally:
+            release.set()
+            timer.cancel()
 
 
 class ChangingProvider:

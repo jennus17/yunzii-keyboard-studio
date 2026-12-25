@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ctypes
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -52,10 +53,27 @@ class SystemIndicatorProvider:
     reads device metadata; it never sends anything to the keyboard or dongle.
     """
 
-    def __init__(self, *, link_ttl: float = 0.85, hid_enumerate: Any = None, caps_reader: Any = None):
+    def __init__(
+        self,
+        *,
+        link_ttl: float = 0.85,
+        hid_enumerate: Any = None,
+        caps_reader: Any = None,
+        background_links: bool | None = None,
+    ):
         self.link_ttl = max(0.1, float(link_ttl))
         self._caps_reader = caps_reader or read_caps_lock
         self._hid_enumerate = hid_enumerate
+        # The real HID enumerator can block for hundreds of milliseconds.
+        # Keep that work off Tk's thread by default. Injected enumerators stay
+        # synchronous unless requested otherwise, which also keeps lightweight
+        # tests and custom integrations predictable.
+        self._background_links = (
+            hid_enumerate is None if background_links is None else bool(background_links)
+        )
+        self._link_lock = threading.Lock()
+        self._link_scanning = False
+        self._link_thread: threading.Thread | None = None
         self._next_link_scan = 0.0
         self._link_24g: bool | None = None
         self._bluetooth: bool | None = None
@@ -63,8 +81,11 @@ class SystemIndicatorProvider:
     def read(self) -> IndicatorState:
         now = time.monotonic()
         if now >= self._next_link_scan:
-            self._scan_links()
-            self._next_link_scan = now + self.link_ttl
+            if self._background_links:
+                self._start_background_scan(now)
+            else:
+                self._scan_links()
+                self._next_link_scan = now + self.link_ttl
         try:
             caps = self._caps_reader()
         except Exception:
@@ -78,9 +99,7 @@ class SystemIndicatorProvider:
             bluetooth=self._bluetooth,
         )
 
-    def _scan_links(self) -> None:
-        self._link_24g = None
-        self._bluetooth = None
+    def _enumerate_links(self) -> tuple[bool | None, bool | None]:
         try:
             if self._hid_enumerate is not None:
                 entries = list(self._hid_enumerate())
@@ -89,7 +108,7 @@ class SystemIndicatorProvider:
 
                 entries = list(hid.enumerate())
         except Exception:
-            return
+            return None, None
         receiver = False
         bluetooth = False
         for entry in entries:
@@ -109,5 +128,42 @@ class SystemIndicatorProvider:
             # light BT; USB-only setups simply find no such interface.
             if "YUNZII" in name and "B75" in name:
                 bluetooth = True
-        self._link_24g = receiver
-        self._bluetooth = bluetooth
+        return receiver, bluetooth
+
+    def _scan_links(self) -> None:
+        self._link_24g = None
+        self._bluetooth = None
+        self._link_24g, self._bluetooth = self._enumerate_links()
+
+    def _start_background_scan(self, now: float) -> None:
+        with self._link_lock:
+            # Never pile scans up if Windows takes longer than one poll period.
+            # Keep the last completed snapshot visible while the next one runs.
+            if self._link_scanning:
+                self._next_link_scan = now + self.link_ttl
+                return
+            self._link_scanning = True
+            self._next_link_scan = now + self.link_ttl
+        thread = threading.Thread(
+            target=self._background_scan,
+            name="yunzii-link-indicators",
+            daemon=True,
+        )
+        self._link_thread = thread
+        thread.start()
+
+    def _background_scan(self) -> None:
+        try:
+            receiver, bluetooth = self._enumerate_links()
+            self._link_24g = receiver
+            self._bluetooth = bluetooth
+        finally:
+            with self._link_lock:
+                self._link_scanning = False
+
+    def close(self, timeout: float = 1.0) -> None:
+        """Let an in-flight HID scan finish before the process unloads hidapi."""
+        with self._link_lock:
+            thread = self._link_thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout)

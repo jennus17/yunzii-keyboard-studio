@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+import time
 import tkinter as tk
 import tkinter.filedialog as filedialog
 import tkinter.font as tkfont
@@ -89,6 +90,9 @@ class LcdDialog:
         self._confirm_clear = False
         self._frame_index = 0
         self._anim_after_id: str | None = None
+        self._anim_origin: float | None = None
+        self._anim_origin_index = 0
+        self._anim_photos: list[ImageTk.PhotoImage] = []
         self._home_after_id: str | None = None
         self._photo: ImageTk.PhotoImage | None = None
         snapshot = self.app.lcd_job_snapshot()
@@ -237,6 +241,7 @@ class LcdDialog:
         self._preview_page = "gif"
         self._fps = prepared.fps
         self._frame_index = 0
+        self._reset_animation_cache()
         self._confirm_clear = False
         self._clear_notices()
         self._redraw()
@@ -280,6 +285,11 @@ class LcdDialog:
             self._fps = prepared.fps
             if self._frame_index >= len(prepared.frames):
                 self._frame_index = 0
+            self._reset_animation_cache()
+        elif self._animation is not None:
+            # A picture load can fail before it replaces the cached animation.
+            # Keep the timing state consistent with whichever object is live.
+            self._reset_animation_cache(keep_timer=True)
         self._clear_notices()
         self._redraw()
         return True
@@ -551,14 +561,17 @@ class LcdDialog:
             source = self._picture if page == "picture" else self._animation
             try:
                 if page == "gif":
-                    frames = source.frames
-                    frame = frames[self._frame_index % len(frames)]
+                    # Resize and build the Tk images once. Rebuilding them on
+                    # every tick churned Tk/Python objects and made the preview
+                    # hitch for hundreds of milliseconds between frames.
+                    photos = self._animation_photos()
+                    self._photo = photos[self._frame_index % len(photos)]
                 else:
                     frame = source.image
-                resized = frame.convert("RGB").resize(
-                    (SCREEN_W, SCREEN_H), Image.Resampling.NEAREST
-                )
-                self._photo = ImageTk.PhotoImage(resized, master=self.window)
+                    resized = frame.convert("RGB").resize(
+                        (SCREEN_W, SCREEN_H), Image.Resampling.NEAREST
+                    )
+                    self._photo = ImageTk.PhotoImage(resized, master=self.window)
                 c.create_image(SCREEN_X, SCREEN_Y, anchor="nw", image=self._photo,
                                tags=("lcd_photo",))
             except Exception as exc:
@@ -566,6 +579,7 @@ class LcdDialog:
                     self._picture = None
                 else:
                     self._animation = None
+                    self._anim_photos.clear()
                 if self._source_kind == page:
                     self._prepared = None
                 self._set_message(f"Couldn't preview that file: {exc}", error=True)
@@ -946,19 +960,60 @@ class LcdDialog:
             return
         self._redraw()
 
-    def _schedule_animation(self, *, busy: bool) -> None:
-        if self._anim_after_id is not None:
+    def _animation_photos(self) -> list[ImageTk.PhotoImage]:
+        """Return the current animation's display frames, converting them once."""
+        frames = self._animation.frames
+        if len(self._anim_photos) != len(frames):
+            self._anim_photos.clear()
+            for frame in frames:
+                resized = frame.convert("RGB").resize(
+                    (SCREEN_W, SCREEN_H), Image.Resampling.NEAREST
+                )
+                self._anim_photos.append(ImageTk.PhotoImage(resized, master=self.window))
+        return self._anim_photos
+
+    def _reset_animation_cache(self, *, keep_timer: bool = False) -> None:
+        if not keep_timer and self._anim_after_id is not None:
             try:
                 self.window.after_cancel(self._anim_after_id)
             except tk.TclError:
                 pass
             self._anim_after_id = None
+        self._anim_origin = None
+        self._anim_origin_index = 0
+        self._anim_photos.clear()
+
+    def _schedule_animation(self, *, busy: bool) -> None:
         if self._closed or busy or self._preview_page != "gif" or self._animation is None:
+            if self._anim_after_id is not None:
+                try:
+                    self.window.after_cancel(self._anim_after_id)
+                except tk.TclError:
+                    pass
+                self._anim_after_id = None
+            self._anim_origin = None
             return
         frames = self._animation.frames
         if len(frames) <= 1:
+            if self._anim_after_id is not None:
+                try:
+                    self.window.after_cancel(self._anim_after_id)
+                except tk.TclError:
+                    pass
+                self._anim_after_id = None
+            self._anim_origin = None
             return
-        delay = max(30, int(round(1000 / max(1, self._animation.fps))))
+        # A redraw for a hover or label change must not restart the animation.
+        # Keep the existing timer and its monotonic deadline while it is valid.
+        if self._anim_after_id is not None:
+            return
+        now = time.monotonic()
+        if self._anim_origin is None:
+            self._anim_origin = now
+            self._anim_origin_index = self._frame_index % len(frames)
+        interval = max(0.030, 1.0 / max(1, self._animation.fps))
+        next_due = self._anim_origin + interval
+        delay = max(1, int(round((next_due - now) * 1000)))
         self._anim_after_id = self.window.after(delay, self._advance_frame)
 
     def _advance_frame(self) -> None:
@@ -970,18 +1025,26 @@ class LcdDialog:
         frames = self._animation.frames
         if len(frames) <= 1:
             return
-        self._frame_index = (self._frame_index + 1) % len(frames)
+        interval = max(0.030, 1.0 / max(1, self._animation.fps))
+        now = time.monotonic()
+        if self._anim_origin is None:
+            self._anim_origin = now
+            self._anim_origin_index = self._frame_index % len(frames)
+        elapsed = max(0.0, now - self._anim_origin)
+        steps = int(elapsed / interval)
+        self._frame_index = (self._anim_origin_index + steps) % len(frames)
         try:
-            resized = frames[self._frame_index].convert("RGB").resize(
-                (SCREEN_W, SCREEN_H), Image.Resampling.NEAREST
-            )
-            self._photo = ImageTk.PhotoImage(resized, master=self.window)
+            photos = self._animation_photos()
+            self._photo = photos[self._frame_index]
             self.canvas.itemconfigure("lcd_photo", image=self._photo)
         except tk.TclError:
             return
-        self._anim_after_id = self.window.after(
-            max(30, int(round(1000 / max(1, self._animation.fps)))), self._advance_frame
-        )
+        # Schedule against the same monotonic timeline instead of adding the
+        # drawing cost to every delay. If the PC was briefly busy, skip to the
+        # frame that should be showing now rather than rushing through a backlog.
+        next_due = self._anim_origin + (steps + 1) * interval
+        delay = max(1, int(round((next_due - now) * 1000)))
+        self._anim_after_id = self.window.after(delay, self._advance_frame)
 
     # ----- lifecycle --------------------------------------------------------
 
@@ -1001,12 +1064,7 @@ class LcdDialog:
             self._redraw()
             return
         self._closed = True
-        if self._anim_after_id is not None:
-            try:
-                self.window.after_cancel(self._anim_after_id)
-            except tk.TclError:
-                pass
-            self._anim_after_id = None
+        self._reset_animation_cache()
         if self._home_after_id is not None:
             try:
                 self.window.after_cancel(self._home_after_id)
