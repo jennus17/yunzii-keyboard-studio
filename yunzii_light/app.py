@@ -10,7 +10,7 @@ import tkinter.font as tkfont
 from tkinter import messagebox
 from typing import Any, Callable
 
-from . import APP_NAME, shortcuts as shortcut_model
+from . import APP_NAME, perkey, shortcuts as shortcut_model
 from .art import DYN_TAG, blend, draw_keyboard, pattern_markup, rgb_hex, rounded
 from .colorutil import hex_to_hsv, palette_hsv, parse_hex, state_hex, state_rgb
 from .constants import (
@@ -115,6 +115,10 @@ class LightStudioApp:
         self._settings_dialog: Any = None
         self._lcd_dialog: Any = None
         self._shortcuts_dialog: Any = None
+        self._perkey_dialog: Any = None
+        self._perkey_available = False
+        self._perkey_colors: perkey.ColorList | None = None
+        self._perkey_busy = False
         self._shortcuts_map: Any = None
         self._shortcuts_busy = False
         self._shortcuts_status: dict[str, Any] = {
@@ -289,7 +293,7 @@ class LightStudioApp:
                 pass
 
     def _close_dialogs(self) -> None:
-        for attr in ("_settings_dialog", "_lcd_dialog", "_shortcuts_dialog"):
+        for attr in ("_settings_dialog", "_lcd_dialog", "_shortcuts_dialog", "_perkey_dialog"):
             dialog = getattr(self, attr)
             if dialog is not None:
                 try:
@@ -373,6 +377,13 @@ class LightStudioApp:
                 parent=self.root,
             )
             return
+        if self.perkey_busy:
+            messagebox.showinfo(
+                APP_NAME,
+                "A per-key color save is still in progress. Wait for it to finish before closing.",
+                parent=self.root,
+            )
+            return
         if self.saving:
             messagebox.showinfo(APP_NAME, "Still saving your lighting settings. Try again in a moment.", parent=self.root)
             return
@@ -420,6 +431,7 @@ class LightStudioApp:
         changed_saved = False
         changed_lcd: list[dict[str, Any]] = []
         changed_shortcuts: list[dict[str, Any]] = []
+        changed_perkey: list[dict[str, Any]] = []
         try:
             while True:
                 event = self.service.events.get_nowait()
@@ -438,6 +450,9 @@ class LightStudioApp:
                 elif kind in ("shortcuts_started", "shortcuts_done", "shortcuts_error"):
                     self._handle_shortcuts_event(event)
                     changed_shortcuts.append(event)
+                elif kind in ("perkey_started", "perkey_done", "perkey_error"):
+                    self._handle_perkey_event(event)
+                    changed_perkey.append(event)
         except queue.Empty:
             pass
         try:
@@ -460,12 +475,21 @@ class LightStudioApp:
             self._lcd_dialog.on_lcd_event({"type": "status"})
         if changed_status and self._shortcuts_dialog is not None:
             self._shortcuts_dialog.on_shortcuts_event({"type": "status"})
+        if changed_perkey:
+            self._redraw_header()
+            self._redraw_preview()
+            self._redraw_controls()
+        if changed_status and self._perkey_dialog is not None:
+            self._perkey_dialog.on_perkey_event({"type": "status"})
         for lcd_event in changed_lcd:
             if self._lcd_dialog is not None:
                 self._lcd_dialog.on_lcd_event(lcd_event)
         for shortcut_event in changed_shortcuts:
             if self._shortcuts_dialog is not None:
                 self._shortcuts_dialog.on_shortcuts_event(shortcut_event)
+        for perkey_event in changed_perkey:
+            if self._perkey_dialog is not None:
+                self._perkey_dialog.on_perkey_event(perkey_event)
         if self._closing:
             return
         self._poll_after_id = self.root.after(32, self._poll_events)
@@ -479,6 +503,9 @@ class LightStudioApp:
         elif command == "shortcuts":
             self.show_window()
             self.open_shortcuts_dialog()
+        elif command == "perkey":
+            self.show_window()
+            self.open_perkey_dialog()
         elif command == "settings":
             self.show_window()
             self.open_settings()
@@ -545,6 +572,14 @@ class LightStudioApp:
         self.battery = event.get("battery")
         if "demo" in event:
             self.demo = bool(event["demo"])
+        self._perkey_available = bool(event.get("perkey_capable", False))
+        if "perkey_colors" in event:
+            try:
+                self._perkey_colors = perkey.validate_colors(event["perkey_colors"])
+            except (TypeError, ValueError):
+                self._perkey_colors = None
+        elif not self._perkey_available:
+            self._perkey_colors = None
 
         if mode == "connected":
             incoming = LightState.from_dict(event["state"])
@@ -569,6 +604,7 @@ class LightStudioApp:
                 self.saving = False
                 self._save_snapshot = None
                 self._shortcuts_map = None
+                self._perkey_busy = False
                 if not self.shortcuts_busy:
                     self._shortcuts_status.update(state="idle", action="", message="")
             self._cancel_pending()
@@ -736,6 +772,7 @@ class LightStudioApp:
             "settings": "_settings_dialog",
             "lcd": "_lcd_dialog",
             "shortcuts": "_shortcuts_dialog",
+            "perkey": "_perkey_dialog",
         }.get(kind, "")
         if not attr:
             return
@@ -792,6 +829,96 @@ class LightStudioApp:
             error = self.shortcuts_refresh()
             if error and self._shortcuts_dialog is not None:
                 self._shortcuts_dialog.on_shortcuts_event({"type": "shortcuts_error", "message": error})
+
+    def open_perkey_dialog(self) -> None:
+        if self._closing:
+            return
+        if self._perkey_dialog is not None:
+            try:
+                self._perkey_dialog.bring_to_front()
+                return
+            except Exception:
+                self._perkey_dialog = None
+        from .perkey_ui import PerkeyDialog
+
+        self._perkey_dialog = PerkeyDialog(
+            self.root,
+            self,
+            on_close=lambda dialog: self._dialog_closed("perkey", dialog),
+        )
+        if (
+            self._is_connected()
+            and self.perkey_available
+            and self._perkey_colors is None
+            and not self.perkey_busy
+        ):
+            error = self.perkey_refresh()
+            if error and self._perkey_dialog is not None:
+                self._perkey_dialog.on_perkey_event({"type": "perkey_error", "message": error})
+
+    # ---- per-key colors (hybrid firmware) ----------------------------------
+
+    @property
+    def perkey_available(self) -> bool:
+        return bool(self._is_connected() and self._perkey_available)
+
+    @property
+    def perkey_busy(self) -> bool:
+        return bool(self._perkey_busy or getattr(self.service, "perkey_busy", False))
+
+    def perkey_snapshot(self) -> perkey.ColorList | None:
+        return self._perkey_colors
+
+    def perkey_refresh(self) -> str | None:
+        if not self._is_connected():
+            return "Connect the keyboard over USB-C to read its per-key colors."
+        if not self._perkey_available:
+            return "Per-key colors need the hybrid firmware installed on the keyboard."
+        if self.perkey_busy:
+            return "The keyboard is already busy with a per-key request."
+        self._perkey_busy = True
+        self.service.perkey_read()
+        return None
+
+    def perkey_apply(self, colors: Any) -> str | None:
+        if not self._is_connected():
+            return "Connect the keyboard over USB-C before saving per-key colors."
+        if not self._perkey_available:
+            return "Per-key colors need the hybrid firmware installed on the keyboard."
+        if self.perkey_busy:
+            return "Per-key colors are already being sent. Give it a moment."
+        try:
+            checked = perkey.validate_colors(colors)
+        except ValueError as exc:
+            return str(exc)
+        self._perkey_busy = True
+        self._flush_pending()
+        self.service.perkey_apply(checked)
+        return None
+
+    def _handle_perkey_event(self, event: dict[str, Any]) -> None:
+        kind = event.get("type")
+        if kind == "perkey_started":
+            self._perkey_busy = True
+            return
+        if kind == "perkey_done":
+            self._perkey_busy = False
+            try:
+                colors = perkey.validate_colors(event["colors"])
+            except (KeyError, TypeError, ValueError):
+                return
+            self._perkey_colors = colors
+            if event.get("action") == "write":
+                self.state.effect = perkey.PERKEY_EFFECT
+                self._baseline = self.state.copy()
+                self.dirty = False
+                self.saving = False
+                self._save_snapshot = None
+                self._hex_error = ""
+                self._clear_toast()
+            return
+        if kind == "perkey_error":
+            self._perkey_busy = False
 
     # ---- Fn shortcuts ------------------------------------------------------
 
@@ -1099,6 +1226,9 @@ class LightStudioApp:
         if not self._is_connected():
             self._notice("Plug in via USB-C to change the color.")
             return
+        if self.state.effect == perkey.PERKEY_EFFECT:
+            self._notice("Use the Per-key colors window to edit this mix.")
+            return
         hue, saturation = palette_hsv(PALETTE[index])
         changes: dict[str, int] = {}
         if self.state.effect == 0:
@@ -1115,7 +1245,7 @@ class LightStudioApp:
         if raw.strip().upper() == current_hex.upper():
             self._hex_error = ""
             return True
-        if not self._is_connected():
+        if not self._is_connected() or self.state.effect == perkey.PERKEY_EFFECT:
             self._sync_hex_entry(force=True)
             return False
         try:
@@ -1148,14 +1278,15 @@ class LightStudioApp:
                 self._hex_var.set(
                     state_hex(self.state.hue, self.state.saturation, self.state.brightness)
                 )
-            self.hex_entry.configure(state="normal" if self._is_connected() else "disabled")
+            editable = self._is_connected() and self.state.effect != perkey.PERKEY_EFFECT
+            self.hex_entry.configure(state="normal" if editable else "disabled")
         except tk.TclError:
             pass
         finally:
             self._hex_syncing = False
 
     def _on_hex_focus_in(self, _event: Any = None) -> None:
-        if not self._is_connected():
+        if not self._is_connected() or self.state.effect == perkey.PERKEY_EFFECT:
             return
         self._hex_error = ""
         try:
@@ -1253,7 +1384,8 @@ class LightStudioApp:
             pass
         repaint_preview = action == "rescan" or old == "rescan"
         repaint_controls = self._is_control_hover(action) or self._is_control_hover(old)
-        repaint_header = action in ("lcd", "shortcuts", "settings") or old in ("lcd", "shortcuts", "settings")
+        header_actions = ("lcd", "shortcuts", "settings", "perkey")
+        repaint_header = action in header_actions or old in header_actions
         if repaint_header:
             self._redraw_header()
         if repaint_preview and not self._is_animating():
@@ -1289,7 +1421,12 @@ class LightStudioApp:
         if action is None:
             return
         if not enabled:
-            self._notice("Plug in via USB-C to make changes.")
+            if self._is_connected() and self.state.effect == perkey.PERKEY_EFFECT and (
+                action in ("hue", "saturation", "brightness", "speed") or action.startswith("palette:")
+            ):
+                self._notice("Use the Per-key colors window to edit this mix.")
+            else:
+                self._notice("Plug in via USB-C to make changes.")
             return
         if action in ("hue", "saturation", "brightness", "speed"):
             self._drag = action
@@ -1310,6 +1447,8 @@ class LightStudioApp:
             self.open_shortcuts_dialog()
         elif action == "settings":
             self.open_settings()
+        elif action == "perkey":
+            self.open_perkey_dialog()
 
     def _on_drag(self, event: Any) -> None:
         if self._drag is not None:
@@ -1402,11 +1541,12 @@ class LightStudioApp:
         self._hit_header = []
         button_x = bx + 106 + 14
         for label, action in (
+            ("Per-key colors", "perkey"),
             ("Customize LCD", "lcd"),
             ("Fn shortcuts", "shortcuts"),
             ("Settings", "settings"),
         ):
-            button_w = self._status_font.measure(label) + 26
+            button_w = self._status_font.measure(label) + 16
             hovered = self._hover_action == action
             rounded(c, button_x, 35, button_x + button_w, 59, 8,
                     fill="#17273B" if hovered else "#101A29",
@@ -1414,7 +1554,7 @@ class LightStudioApp:
             c.create_text(button_x + button_w / 2, 47, text=label,
                           fill="#F3F7FD" if hovered else "#C4D3E6", font=self._status_font, tags=tag)
             self._hit_header.append((button_x, 35, button_x + button_w, 59, action, True))
-            button_x += button_w + 8
+            button_x += button_w + 6
 
         label, fg, dot, pill_bg, pill_edge = self._status_appearance()
         text_width = self._status_font.measure(label)
@@ -1452,7 +1592,8 @@ class LightStudioApp:
         tag = ("controls",)
         self._hit_controls = []
         active = self._is_connected()
-        self._draw_color_card(tag, active)
+        color_active = active and self.state.effect != perkey.PERKEY_EFFECT
+        self._draw_color_card(tag, color_active)
         self._draw_pattern_card(tag, active)
         self._draw_footer(tag, active)
         self._sync_hex_entry()
@@ -1516,8 +1657,13 @@ class LightStudioApp:
             if selected:
                 c.create_oval(px - 3.2, py - 3.2, px + 3.2, py + 3.2, fill="#FFFFFF", outline="", tags=tag)
             self._hit_controls.append((px - 15, py - 15, px + 15, py + 15, f"palette:{i}", active))
-        note = self._hex_error or "Hex also sets brightness."
-        c.create_text(46, 688, text=note, anchor="w", fill=RED if self._hex_error else TEXT_DIM, font=FONT_SMALL, tags=tag)
+        if self._is_connected() and self.state.effect == perkey.PERKEY_EFFECT:
+            note = "Per-key colors are edited in their own window."
+            note_color = TEXT_DIM
+        else:
+            note = self._hex_error or "Hex also sets brightness."
+            note_color = RED if self._hex_error else TEXT_DIM
+        c.create_text(46, 688, text=note, anchor="w", fill=note_color, font=FONT_SMALL, tags=tag)
 
     def _palette_is_selected(self, index: int) -> bool:
         hue, saturation = palette_hsv(PALETTE[index])
@@ -1526,7 +1672,10 @@ class LightStudioApp:
     def _draw_pattern_card(self, tag: tuple[str, ...], active: bool) -> None:
         c = self.canvas
         c.create_text(444, 458, text="PATTERN LIBRARY", anchor="w", fill="#9BADC5", font=FONT_OVERLINE, tags=tag)
-        c.create_text(1136, 458, text=f"{self.state.effect:02d}  /  {PATTERN_COUNT:02d}", anchor="e",
+        count_label = "PER-KEY  ·  CUSTOM" if self.state.effect == perkey.PERKEY_EFFECT else (
+            f"{self.state.effect:02d}  /  {PATTERN_COUNT:02d}"
+        )
+        c.create_text(1136, 458, text=count_label, anchor="e",
                       fill=ACCENT if active else TEXT_DIM, font=FONT_OVERLINE, tags=tag)
         accent_hex = self._hue_rgb_hex(value=235)
         selected_fill = blend("#152235", accent_hex, 0.25)
@@ -1689,13 +1838,19 @@ class LightStudioApp:
         # Little accent tick and editorial caption on the left.
         c.create_rectangle(43, 96, 46, 107, fill=ACCENT, outline="", tags=(DYN_TAG,))
         c.create_text(53, 101.5, text="LIVE PREVIEW", anchor="w", fill="#91A6BF", font=FONT_OVERLINE, tags=(DYN_TAG,))
-        index_label = f"PATTERN {pattern_idx:02d}  /  {PATTERN_COUNT:02d}" if pattern_idx is not None else f"EFFECT {self.state.effect:02d}"
+        if self.state.effect == perkey.PERKEY_EFFECT:
+            index_label = "PER-KEY COLORS  ·  85 LEDS"
+        elif pattern_idx is not None:
+            index_label = f"PATTERN {pattern_idx:02d}  /  {PATTERN_COUNT:02d}"
+        else:
+            index_label = f"EFFECT {self.state.effect:02d}"
         c.create_text(52, 131, text=index_label, anchor="w", fill=ACCENT if lit else "#7B8DA4", font=FONT_OVERLINE, tags=(DYN_TAG,))
         c.create_text(51, 143, text=name, anchor="nw", fill=TEXT if lit else "#A8B7CA", font=FONT_PATTERN, tags=(DYN_TAG,))
         c.create_text(52, 190, text=description, anchor="nw", width=325, fill="#A9B9CE" if lit else "#7C8FA7", font=FONT_DESC, tags=(DYN_TAG,))
         # Brightness and speed live beside the illustration so they are always at hand.
-        bright_on = lit
-        speed_on = lit and (self.state.effect in ANIMATED_EFFECTS)
+        custom = self.state.effect == perkey.PERKEY_EFFECT
+        bright_on = lit and not custom
+        speed_on = lit and (self.state.effect in ANIMATED_EFFECTS) and not custom
         self._draw_slider_labels((DYN_TAG,), LEFT_X0, LEFT_X1, BRIGHT_Y - 25, "BRIGHTNESS",
                                  f"{int(round(self.state.brightness * 100 / 255))}%", bright_on)
         grad_bright = [rgb_hex(state_rgb(self.state.hue, self.state.saturation, int(round(i / 35 * 255)))) for i in range(36)]
@@ -1722,9 +1877,10 @@ class LightStudioApp:
 
         now = time.monotonic()
         t = max(0.0, now - self._anim_start) if self._is_animating() else 0.0
+        key_colors = self._perkey_colors if custom else None
         draw_keyboard(c, KEY_LEFT, KEY_TOP, KEY_UNIT, self.state, t, lit=lit, tag=DYN_TAG, background=PANEL,
                       knob_percent=self._knob_percent(), knob_muted=self._knob_muted(),
-                      indicators=self._indicator_state)
+                      indicators=self._indicator_state, key_colors=key_colors)
         if not lit:
             self._draw_overlay()
 

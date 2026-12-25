@@ -8,10 +8,11 @@ are lightweight interpretations of each stock mode so the UI stays responsive.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from typing import Any
 
 from .colorutil import hsv_to_rgb, mix_rgb
-from .constants import PATTERNS, LightState
+from .constants import PATTERNS, PERKEY_EFFECT, LightState
 from .indicator_status import IndicatorState
 from .layout import KEYS
 
@@ -300,6 +301,8 @@ def draw_keyboard(
     knob_percent: float | None = None,
     knob_muted: bool = False,
     indicators: IndicatorState | None = None,
+    key_colors: Sequence[tuple[int, int, int]] | None = None,
+    selected_key: int | None = None,
 ) -> None:
     """Draw the complete keyboard into *canvas*, tagged for easy replacement."""
 
@@ -315,8 +318,14 @@ def draw_keyboard(
     colors: list[tuple[tuple[int, int, int], float]] = []
     avg_r = avg_g = avg_b = 0.0
     active = 0
-    for _matrix, x, y, w, h, _label in KEYS:
-        rgb, level = effect_rgb(state, x + w / 2.0, y + h / 2.0, t) if lit else ((0, 0, 0), 0.0)
+    for index, (_matrix, x, y, w, h, _label) in enumerate(KEYS):
+        if key_colors is not None and lit:
+            rgb = hsv_to_rgb(*key_colors[index])
+            level = max(rgb) / 255.0
+        elif lit:
+            rgb, level = effect_rgb(state, x + w / 2.0, y + h / 2.0, t)
+        else:
+            rgb, level = (0, 0, 0), 0.0
         colors.append((rgb, level))
         if max(rgb) > 0:
             avg_r += rgb[0]
@@ -356,7 +365,7 @@ def draw_keyboard(
 
     # Keycaps and legends.
     arrow_glyphs = {"↑", "↓", "←", "→"}
-    for (rgb, level), (_matrix, x, y, w, h, label) in zip(colors, KEYS):
+    for index, ((rgb, level), (_matrix, x, y, w, h, label)) in enumerate(zip(colors, KEYS)):
         x1 = grid_x + x * unit + inset
         y1 = grid_y + y * unit + inset
         x2 = x1 + w * unit - inset * 2
@@ -393,6 +402,9 @@ def draw_keyboard(
                 font = ("Segoe UI Semibold", 8)
             canvas.create_text((x1 + x2) / 2.0, (y1 + y2) / 2.0 - 0.4,
                                text=label, fill=legend, font=font, tags=(tag,))
+        if selected_key is not None and index == selected_key:
+            rounded(canvas, x1 - 2.3, y1 - 2.3, x2 + 2.3, y2 + 2.3, 8.5,
+                    fill="", outline="#F6B486", width=2.4, tag=(tag, "selected_key"))
 
     # Rotary knob in the top-right recess.
     kx = grid_x + 15.03 * unit
@@ -459,6 +471,11 @@ def draw_keyboard(
 
 
 def pattern_markup(effect: int) -> tuple[str, str]:
+    if effect == PERKEY_EFFECT:
+        return (
+            "Per-key colors",
+            "Each key keeps its own color. Paint a new look and save it to the keyboard.",
+        )
     pattern = PATTERNS[effect] if 0 <= effect < len(PATTERNS) else None
     if pattern is None:
         return f"Effect {effect}", "A lighting mode reported by the keyboard."

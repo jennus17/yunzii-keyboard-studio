@@ -10,6 +10,7 @@ from collections.abc import Callable
 from typing import Any
 
 from . import lcd_protocol as lcdp
+from . import perkey
 from . import shortcuts as shortcut_model
 from .constants import LightState
 from .lcd_device import LcdCancelled, LcdDevice
@@ -49,6 +50,10 @@ class DemoDevice:
         self.protocol_version = 0x000C
         self.closed = False
         self.saved_count = 0
+        self.perkey_capable = True
+        self.perkey_colors: perkey.ColorList = perkey.validate_colors(
+            perkey.preset_colors("Aurora")
+        )
 
     def handshake(self) -> int:
         return self.protocol_version
@@ -77,6 +82,14 @@ class DemoDevice:
 
     def save(self) -> None:
         self.saved_count += 1
+
+    def vialrgb_read_direct_colors(self) -> perkey.ColorList:
+        self.perkey_colors = perkey.validate_colors(self.perkey_colors)
+        return self.perkey_colors
+
+    def apply_perkey_colors(self, colors: Any) -> None:
+        self.perkey_colors = perkey.validate_colors(colors)
+        self.state.effect = perkey.PERKEY_EFFECT
 
     def get_layer_count(self) -> int:
         return self.layer_count
@@ -144,6 +157,7 @@ class LightService:
         self._lcd_cancel_event: threading.Event | None = None
         self._shortcuts_busy = False
         self._demo_keymap = shortcut_model.stock_shortcuts()
+        self._perkey_busy = False
 
     # ---- public API -----------------------------------------------------
 
@@ -246,6 +260,19 @@ class LightService:
             raise ValueError("No shortcut changes were supplied")
         self._submit("shortcuts", {"action": "write", "changes": normalized})
 
+    # ---- per-key colours (optional hybrid firmware) ------------------------
+
+    @property
+    def perkey_busy(self) -> bool:
+        return self._perkey_busy
+
+    def perkey_read(self) -> None:
+        self._submit("perkey", {"action": "read"})
+
+    def perkey_apply(self, colors: Any) -> None:
+        checked = perkey.validate_colors(colors)
+        self._submit("perkey", {"action": "write", "colors": checked})
+
     def close(self, timeout: float = 2.0) -> None:
         self._stop.set()
         self._submit("stop")
@@ -270,17 +297,21 @@ class LightService:
         self._status_key = key
         self._emit({"type": "status", **status})
 
-    def _emit_connected(self, state: LightState, protocol: int) -> None:
-        self._emit_status(
-            {
-                "mode": "connected",
-                "state": state.as_dict(),
-                "protocol": f"0x{int(protocol):04X}",
-                "demo": self.demo,
-                "receiver_present": False,
-                "battery": None,
-            }
-        )
+    def _emit_connected(self, state: LightState, protocol: int, device: Any = None) -> None:
+        capable = bool(getattr(device, "perkey_capable", False))
+        status: dict[str, Any] = {
+            "mode": "connected",
+            "state": state.as_dict(),
+            "protocol": f"0x{int(protocol):04X}",
+            "demo": self.demo,
+            "receiver_present": False,
+            "battery": None,
+            "perkey_capable": capable,
+        }
+        colors = getattr(device, "perkey_colors", None) if capable else None
+        if colors is not None:
+            status["perkey_colors"] = perkey.validate_colors(colors)
+        self._emit_status(status)
 
     # ---- thread loop ----------------------------------------------------
 
@@ -326,6 +357,12 @@ class LightService:
                             "Connect the keyboard over USB-C to read or change its shortcuts.",
                         )
                         continue
+                    if action == "perkey":
+                        self._emit_perkey_error(
+                            payload,
+                            "Connect the keyboard over USB-C to use per-key colors.",
+                        )
+                        continue
                     if action == "reconnect":
                         next_scan = 0.0
                         next_battery = 0.0
@@ -341,7 +378,7 @@ class LightService:
                         device = DemoDevice(self._demo_state, keymap=self._demo_keymap)
                         device.handshake()
                         state = device.get_state()
-                        self._emit_connected(state, device.protocol_version)
+                        self._emit_connected(state, device.protocol_version, device)
                         next_poll = now + self._poll_interval
                         continue
 
@@ -361,7 +398,7 @@ class LightService:
                         continue
                     if outcome is not None:
                         device, state = outcome
-                        self._emit_connected(state, device.protocol_version)
+                        self._emit_connected(state, device.protocol_version, device)
                         next_poll = now + self._poll_interval
                         continue
 
@@ -423,6 +460,23 @@ class LightService:
                             log.exception("Could not apply the shortcut job")
                             self._emit_shortcuts_error(payload, f"That shortcut change couldn't be applied: {exc}")
                         continue
+                    if action == "perkey":
+                        try:
+                            changed = self._run_perkey_job(device, payload)
+                            if changed is not None:
+                                state.effect = perkey.PERKEY_EFFECT
+                                self._emit_connected(state, device.protocol_version, device)
+                        except ViaError as exc:
+                            self._emit_perkey_error(payload, self._friendly_perkey_error(exc))
+                            self._connection_failed(device, exc)
+                            device = None
+                            state = None
+                            next_scan = time.monotonic() + 0.05
+                            next_battery = 0.0
+                        except Exception as exc:
+                            log.exception("Could not apply the per-key lighting job")
+                            self._emit_perkey_error(payload, f"Per-key colors couldn't be updated: {exc}")
+                        continue
                     try:
                         if action == "set":
                             field, value = payload
@@ -448,7 +502,7 @@ class LightService:
                         latest = device.get_state()
                         if latest.as_dict() != state.as_dict():
                             state = latest
-                            self._emit_connected(state, device.protocol_version)
+                            self._emit_connected(state, device.protocol_version, device)
                     except ViaError as exc:
                         self._connection_failed(device, exc)
                         device = None
@@ -681,6 +735,60 @@ class LightService:
             )
         finally:
             self._shortcuts_busy = False
+
+    # ---- per-key worker helpers ---------------------------------------------
+
+    def _emit_perkey_error(self, job: Any, message: str) -> None:
+        details = job if isinstance(job, dict) else {}
+        self._emit(
+            {
+                "type": "perkey_error",
+                "action": details.get("action", ""),
+                "message": message,
+            }
+        )
+
+    @staticmethod
+    def _friendly_perkey_error(exc: ViaError) -> str:
+        detail = str(exc).strip() or exc.__class__.__name__
+        return f"The keyboard didn't answer the per-key request ({detail}). Reconnect USB-C and try again."
+
+    def _run_perkey_job(self, device: Any, job: dict[str, Any]) -> perkey.ColorList | None:
+        action = str(job.get("action", ""))
+        if action not in ("read", "write"):
+            raise ValueError(f"Unknown per-key action: {action!r}")
+        if not getattr(device, "perkey_capable", False):
+            raise RuntimeError(
+                "Per-key colors need the hybrid firmware. See the firmware folder in this project."
+            )
+        self._perkey_busy = True
+        self._emit({"type": "perkey_started", "action": action, "demo": self.demo})
+        try:
+            if action == "read":
+                colors = perkey.validate_colors(device.vialrgb_read_direct_colors())
+                self._emit(
+                    {
+                        "type": "perkey_done",
+                        "action": "read",
+                        "colors": colors,
+                        "demo": self.demo,
+                    }
+                )
+                return None
+            checked = perkey.validate_colors(job["colors"])
+            device.apply_perkey_colors(checked)
+            device.save()
+            self._emit(
+                {
+                    "type": "perkey_done",
+                    "action": "write",
+                    "colors": checked,
+                    "demo": self.demo,
+                }
+            )
+            return checked
+        finally:
+            self._perkey_busy = False
 
     def _probe_receiver(self) -> tuple[bool, int | None]:
         try:

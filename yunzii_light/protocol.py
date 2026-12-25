@@ -16,6 +16,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from . import perkey
 from .constants import (
     BATTERY_QUERY,
     PRODUCT_ID,
@@ -49,6 +50,30 @@ VIA_PAYLOAD_SIZE = REPORT_SIZE
 VIA_COMMAND_GET_KEYCODE = 0x04
 VIA_COMMAND_SET_KEYCODE = 0x05
 VIA_COMMAND_GET_LAYER_COUNT = 0x11
+
+# VialRGB uses the same VIA get/set envelope, but its own subcommands start
+# at 0x40 in report byte 1 (there is no lighting-channel byte).  These are
+# implemented by the optional yunzii_hybrid firmware, not by stock firmware.
+VIALRGB_PROTOCOL_VERSION = 1
+VIALRGB_GET_INFO = 0x40
+VIALRGB_GET_MODE = 0x41
+VIALRGB_SET_MODE = 0x41
+VIALRGB_DIRECT_FASTSET = 0x42
+VIALRGB_GET_NUMBER_LEDS = 0x43
+VIALRGB_GET_DIRECT_COLORS = 0x45
+VIALRGB_DIRECT_CHUNK = 9
+
+# VialRGB IDs are stable across its firmware versions.  Stock VIA exposes the
+# raw QMK animation order instead, so only the hybrid path translates through
+# this table.  The values mirror the curated PATTERNS order in constants.py.
+_PATTERN_TO_VIALRGB: tuple[int, ...] = (
+    0, 2, 6, 8, 13, 14, 15, 16, 17, 18,
+    19, 20, 21, 22, 29, 30, 31, 37, 39, 41,
+)
+_VIALRGB_TO_PATTERN: dict[int, int] = {
+    vial_id: pattern for pattern, vial_id in enumerate(_PATTERN_TO_VIALRGB)
+}
+_VIALRGB_TO_PATTERN[1] = perkey.PERKEY_EFFECT  # Direct: per-key colours
 
 
 class ViaError(RuntimeError):
@@ -313,6 +338,9 @@ class ViaDevice:
     def __init__(self, transport: Any):
         self.transport = transport
         self.protocol_version: int | None = None
+        self.perkey_capable = False
+        self.vialrgb_version: int | None = None
+        self.perkey_colors: perkey.ColorList | None = None
 
     def _exchange(self, command: int, data: bytes = b"") -> bytes:
         reply = _reply_payload(self.transport.exchange(_build_via_request(command, data)))
@@ -334,6 +362,11 @@ class ViaDevice:
         if not SUPPORTED_PROTOCOL_MIN <= version <= SUPPORTED_PROTOCOL_MAX:
             raise UnsupportedProtocol(version)
         self.protocol_version = version
+        # Stock firmware answers the RGB Matrix channel instead.  Only the
+        # 0x0009 family can carry the VialRGB extension we build for this
+        # keyboard; other versions simply skip the optional probe.
+        if 0x0009 <= version <= 0x000C:
+            self.probe_perkey()
         return version
 
     def _get_value(self, value_id: int) -> tuple[int, int]:
@@ -355,6 +388,15 @@ class ViaDevice:
             raise ProtocolError("The VIA lighting command was not acknowledged")
 
     def get_state(self) -> LightState:
+        if self.perkey_capable:
+            mode_id, speed, hue, saturation, value = self._vialrgb_get_mode()
+            return LightState(
+                brightness=value,
+                effect=_VIALRGB_TO_PATTERN.get(mode_id, mode_id),
+                speed=speed,
+                hue=hue,
+                saturation=saturation,
+            )
         brightness, _ = self._get_value(VIA_LIGHTING_BRIGHTNESS)
         effect, _ = self._get_value(VIA_LIGHTING_EFFECT)
         speed, _ = self._get_value(VIA_LIGHTING_SPEED)
@@ -368,18 +410,200 @@ class ViaDevice:
         )
 
     def set_brightness(self, value: int) -> None:
+        if self.perkey_capable:
+            mode_id, speed, hue, saturation, _old = self._vialrgb_get_mode()
+            self._vialrgb_write_mode(mode_id, speed, hue, saturation, self._byte(value))
+            return
         self._set_value(VIA_LIGHTING_BRIGHTNESS, bytes((self._byte(value),)))
 
     def set_effect(self, value: int) -> None:
+        if value == perkey.PERKEY_EFFECT and not self.perkey_capable:
+            raise ProtocolError("Per-key colors need the optional hybrid firmware")
+        if self.perkey_capable:
+            if value == perkey.PERKEY_EFFECT:
+                if self.perkey_colors is None:
+                    raise ProtocolError("No saved per-key colors are available")
+                self.apply_perkey_colors(self.perkey_colors)
+                return
+            if not 0 <= value < len(_PATTERN_TO_VIALRGB):
+                raise ValueError(
+                    f"Per-key effect {value} must be saved through apply_perkey_colors()"
+                )
+            _old_mode, speed, hue, saturation, brightness = self._vialrgb_get_mode()
+            self._vialrgb_write_mode(
+                _PATTERN_TO_VIALRGB[value], speed, hue, saturation, brightness
+            )
+            return
         self._set_value(VIA_LIGHTING_EFFECT, bytes((self._byte(value),)))
 
     def set_speed(self, value: int) -> None:
+        if self.perkey_capable:
+            mode_id, _speed, hue, saturation, brightness = self._vialrgb_get_mode()
+            self._vialrgb_write_mode(
+                mode_id, self._byte(value), hue, saturation, brightness
+            )
+            return
         self._set_value(VIA_LIGHTING_SPEED, bytes((self._byte(value),)))
 
     def set_color(self, hue: int, saturation: int) -> None:
+        if self.perkey_capable:
+            mode_id, speed, _hue, _saturation, brightness = self._vialrgb_get_mode()
+            self._vialrgb_write_mode(
+                mode_id, speed, self._byte(hue), self._byte(saturation), brightness
+            )
+            return
         self._set_value(
             VIA_LIGHTING_COLOR, bytes((self._byte(hue), self._byte(saturation)))
         )
+
+    # ---- optional VialRGB per-key lighting ---------------------------------
+
+    def probe_perkey(self) -> bool:
+        """Detect *and verify* the hybrid VialRGB extension without failing
+        the ordinary stock VIA connection when it is absent.
+
+        Transport timeouts still propagate: a cable fault must not look like
+        merely older firmware.  The extra 0x45 read-back command is required;
+        a generic VialRGB build without this project's persistence/readback
+        extension is not advertised as per-key capable.
+        """
+        self.perkey_capable = False
+        self.vialrgb_version = None
+        self.perkey_colors = None
+        try:
+            info = self._vialrgb_get(VIALRGB_GET_INFO)
+            if len(info) < 3:
+                return False
+            version = info[0] | (info[1] << 8)
+            if version != VIALRGB_PROTOCOL_VERSION:
+                return False
+            count = self._vialrgb_get_number_leds()
+            if count != perkey.LED_COUNT:
+                return False
+            colors = self.vialrgb_read_direct_colors()
+            if len(colors) != perkey.LED_COUNT:
+                return False
+        except ProtocolError:
+            return False
+        self.vialrgb_version = version
+        self.perkey_capable = True
+        self.perkey_colors = colors
+        return True
+
+    def _vialrgb_get(self, subcommand: int) -> bytes:
+        reply = self._exchange(VIA_COMMAND_GET_VALUE, bytes((subcommand,)))
+        if len(reply) < 2 or reply[1] != subcommand:
+            raise ProtocolError("The VialRGB read reply did not match the request")
+        return reply[2:]
+
+    def _vialrgb_set(self, subcommand: int, arguments: bytes) -> None:
+        reply = self._exchange(
+            VIA_COMMAND_SET_VALUE, bytes((subcommand,)) + bytes(arguments)
+        )
+        if len(reply) < 2 or reply[1] != subcommand:
+            raise ProtocolError("The VialRGB write was not acknowledged")
+
+    def _vialrgb_get_mode(self) -> tuple[int, int, int, int, int]:
+        if not self.perkey_capable:
+            raise ProtocolError("Per-key firmware was not detected")
+        raw = self._vialrgb_get(VIALRGB_GET_MODE)
+        if len(raw) < 6:
+            raise ProtocolError("The VialRGB mode reply was too short")
+        return (
+            raw[0] | (raw[1] << 8),
+            raw[2],
+            raw[3],
+            raw[4],
+            raw[5],
+        )
+
+    def _vialrgb_get_number_leds(self) -> int:
+        raw = self._vialrgb_get(VIALRGB_GET_NUMBER_LEDS)
+        if len(raw) < 2:
+            raise ProtocolError("The VialRGB LED-count reply was too short")
+        return raw[0] | (raw[1] << 8)
+
+    def _vialrgb_write_mode(
+        self, mode_id: int, speed: int, hue: int, saturation: int, brightness: int
+    ) -> None:
+        if isinstance(mode_id, bool) or not isinstance(mode_id, int) or not 0 <= mode_id <= 0xFFFF:
+            raise ValueError("A VialRGB effect id must be an integer from 0 to 65535")
+        self._vialrgb_set(
+            VIALRGB_SET_MODE,
+            bytes(
+                (
+                    mode_id & 0xFF,
+                    mode_id >> 8,
+                    self._byte(speed),
+                    self._byte(hue),
+                    self._byte(saturation),
+                    self._byte(brightness),
+                )
+            ),
+        )
+
+    def vialrgb_read_direct_colors(self) -> perkey.ColorList:
+        """Read all 85 HSV triples from the hybrid firmware's Direct buffer."""
+        colors: list[perkey.HSVColor] = []
+        first = 0
+        while first < perkey.LED_COUNT:
+            raw = self._vialrgb_get_first(VIALRGB_GET_DIRECT_COLORS, first)
+            if len(raw) < 3:
+                raise ProtocolError("The VialRGB direct-colour reply was too short")
+            got_first = raw[0] | (raw[1] << 8)
+            count = raw[2]
+            if got_first != first or count <= 0 or first + count > perkey.LED_COUNT:
+                raise ProtocolError("The VialRGB direct-colour range was invalid")
+            available = (len(raw) - 3) // 3
+            if count > available:
+                raise ProtocolError("The VialRGB direct-colour reply was truncated")
+            for i in range(count):
+                offset = 3 + i * 3
+                colors.append((raw[offset], raw[offset + 1], raw[offset + 2]))
+            first += count
+        checked = perkey.validate_colors(colors)
+        self.perkey_colors = checked
+        return checked
+
+    def _vialrgb_get_first(self, subcommand: int, first: int) -> bytes:
+        """Read a chunk, placing the little-endian start index in the args."""
+        reply = self._exchange(
+            VIA_COMMAND_GET_VALUE,
+            bytes((subcommand, first & 0xFF, first >> 8)),
+        )
+        if len(reply) < 2 or reply[1] != subcommand:
+            raise ProtocolError("The VialRGB read reply did not match the request")
+        return reply[2:]
+
+    def vialrgb_write_direct_colors(self, colors: Any) -> None:
+        """Stream all 85 HSV triples in 9-LED reports (no mode switch yet)."""
+        checked = perkey.validate_colors(colors)
+        for first in range(0, perkey.LED_COUNT, VIALRGB_DIRECT_CHUNK):
+            chunk = checked[first : first + VIALRGB_DIRECT_CHUNK]
+            arguments = bytearray(
+                (first & 0xFF, first >> 8, len(chunk))
+            )
+            for hue, saturation, value in chunk:
+                arguments.extend((hue, saturation, value))
+            self._vialrgb_set(VIALRGB_DIRECT_FASTSET, bytes(arguments))
+
+    def apply_perkey_colors(self, colors: Any) -> None:
+        """Write a full per-key painting and switch to VialRGB Direct.
+
+        Reads back the stored HSV buffer; a mismatch raises ProtocolError so
+        the caller never reports a save as successful after a failed transfer.
+        """
+        if not self.perkey_capable:
+            raise ProtocolError("Per-key firmware was not detected")
+        checked = perkey.validate_colors(colors)
+        _mode, speed, hue, saturation, brightness = self._vialrgb_get_mode()
+        self.vialrgb_write_direct_colors(checked)
+        self._vialrgb_write_mode(
+            1, speed, hue, saturation, brightness
+        )
+        read_back = self.vialrgb_read_direct_colors()
+        if read_back != checked:
+            raise ProtocolError("The keyboard did not return the colours that were written")
 
     def save(self) -> None:
         reply = self._exchange(

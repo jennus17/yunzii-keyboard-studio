@@ -1,0 +1,182 @@
+"""Per-key colour data and the B75 PRO MAX's physical LED layout.
+
+The stock firmware only exposes one colour for the whole RGB Matrix.  The
+optional hybrid firmware adds VialRGB's persistent Direct effect, which takes
+one HSV triple per LED.  This module keeps the hardware coordinates out of the
+UI and validates every value before it can reach the keyboard.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+
+from .constants import PERKEY_EFFECT
+from .layout import KEYS
+
+LED_COUNT = 85
+
+# The vendor rgb_matrix layout is ordered by physical LED, not by keycap.
+# Entries 0..82 are on keys, 83..84 are auxiliary/underglow emitters.  Enter
+# and Left Shift each have a second emitter; those deliberate duplicates must
+# be painted together with their sibling so a single key looks uniform.
+_PRIMARY_LEDS = (
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+    13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
+    28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42,
+    43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
+    57, 58, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72,
+    73, 74, 75, 76, 77, 78, 79, 80, 81, 82,
+)
+_EXTRA_LEDS: dict[int, tuple[int, ...]] = {55: (56,), 58: (59,)}
+
+KEY_LED_INDICES: tuple[tuple[int, ...], ...] = tuple(
+    (primary,) + _EXTRA_LEDS.get(primary, ()) for primary in _PRIMARY_LEDS
+)
+EDITABLE_LEDS: frozenset[int] = frozenset(
+    led for group in KEY_LED_INDICES for led in group
+)
+AUXILIARY_LEDS: tuple[int, ...] = (83, 84)
+
+HSVColor = tuple[int, int, int]
+ColorList = tuple[HSVColor, ...]
+
+
+def _clean_label(index: int) -> str:
+    label = KEYS[index][5]
+    if not label:
+        return "Space"
+    matrix = KEYS[index][0]
+    # KEYS is in reading order and includes the navigation column inside the
+    # rows, so these are matrix positions, not positions in a bare key row.
+    if matrix == "4,0":
+        return "Left Shift"
+    if matrix == "4,12":
+        return "Right Shift"
+    if matrix == "5,0":
+        return "Left Ctrl"
+    if matrix == "5,11":
+        return "Right Ctrl"
+    if matrix == "5,2":
+        return "Left Alt"
+    if matrix == "5,9":
+        return "Right Alt"
+    return {
+        "↑": "Up arrow",
+        "↓": "Down arrow",
+        "←": "Left arrow",
+        "→": "Right arrow",
+    }.get(label, label)
+
+
+KEY_NAMES: tuple[str, ...] = tuple(_clean_label(i) for i in range(len(KEYS)))
+
+
+def blank_colors() -> list[HSVColor]:
+    return [(0, 0, 0) for _ in range(LED_COUNT)]
+
+
+def validate_colors(colors: Iterable[Sequence[int]]) -> ColorList:
+    """Return an immutable, byte-safe 85-entry copy or raise a clear error."""
+    try:
+        values = list(colors)
+    except TypeError as exc:
+        raise ValueError("Per-key colours must be a list of 85 HSV triples") from exc
+    if len(values) != LED_COUNT:
+        raise ValueError(f"Per-key colours need {LED_COUNT} LEDs; got {len(values)}")
+    result: list[HSVColor] = []
+    for index, color in enumerate(values):
+        try:
+            raw = tuple(color)
+        except TypeError as exc:
+            raise ValueError(f"LED {index} is not an HSV triple") from exc
+        if len(raw) != 3:
+            raise ValueError(f"LED {index} is not an HSV triple")
+        checked: list[int] = []
+        for channel, value in zip(("hue", "saturation", "brightness"), raw):
+            if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 255:
+                raise ValueError(f"LED {index} {channel} must be an integer from 0 to 255")
+            checked.append(value)
+        result.append((checked[0], checked[1], checked[2]))
+    return tuple(result)
+
+
+def paint_key(colors: Sequence[HSVColor], key_index: int, color: Sequence[int]) -> list[HSVColor]:
+    """Return a new colour list with the chosen key's emitters all updated."""
+    if isinstance(key_index, bool) or not isinstance(key_index, int) or not 0 <= key_index < len(KEYS):
+        raise ValueError("No such key")
+    checked = validate_colors(colors)
+    triple = validate_colors([color] + [(0, 0, 0)] * 84)[0]
+    result = list(checked)
+    for led in KEY_LED_INDICES[key_index]:
+        result[led] = triple
+    return result
+
+
+def clear_key(colors: Sequence[HSVColor], key_index: int) -> list[HSVColor]:
+    return paint_key(colors, key_index, (0, 0, 0))
+
+
+def key_color(colors: Sequence[HSVColor], key_index: int) -> HSVColor:
+    if not 0 <= key_index < len(KEY_LED_INDICES):
+        raise ValueError("No such key")
+    return tuple(colors[_PRIMARY_LEDS[key_index]])  # type: ignore[return-value]
+
+
+def key_at_position(x: float, y: float) -> int | None:
+    """Map a point in keyboard-grid units to a key index, for click/drag paint."""
+    for index, (_matrix, kx, ky, kw, kh, _legend) in enumerate(KEYS):
+        if kx <= x <= kx + kw and ky <= y <= ky + kh:
+            return index
+    return None
+
+
+PRESET_NAMES: tuple[str, ...] = ("Aurora", "Sunset", "Lagoon", "Rainbow")
+
+
+def preset_colors(name: str) -> list[HSVColor]:
+    """Build a friendly starter gradient, one byte-safe HSV triple per LED."""
+    if name not in PRESET_NAMES:
+        raise ValueError(f"Unknown per-key preset: {name!r}")
+    colors = blank_colors()
+    for key_index, (_matrix, x, y, width, height, _legend) in enumerate(KEYS):
+        nx = (x + width / 2.0) / 16.5
+        ny = (y + height / 2.0) / 6.2
+        if name == "Aurora":
+            hue = int((134 + 74 * nx + 19 * ny) % 256)
+            saturation = int(222 - 26 * ny)
+            value = int(242 - 28 * ny + 9 * nx)
+        elif name == "Sunset":
+            hue = int((204 + 69 * nx + 13 * ny) % 256)
+            saturation = int(215 + 20 * nx)
+            value = 255
+        elif name == "Lagoon":
+            hue = int((112 + 78 * nx + 21 * ny) % 256)
+            saturation = 235
+            value = int(246 - 24 * ny)
+        else:  # Rainbow
+            hue = int((nx * 256.0) % 256)
+            saturation = 228
+            value = int(248 - 12 * ny)
+        color = (max(0, min(255, hue)), max(0, min(255, saturation)), max(0, min(255, value)))
+        for led in KEY_LED_INDICES[key_index]:
+            colors[led] = color
+    return colors
+
+
+__all__ = [
+    "AUXILIARY_LEDS",
+    "EDITABLE_LEDS",
+    "HSVColor",
+    "KEY_LED_INDICES",
+    "KEY_NAMES",
+    "LED_COUNT",
+    "PERKEY_EFFECT",
+    "PRESET_NAMES",
+    "blank_colors",
+    "clear_key",
+    "key_at_position",
+    "key_color",
+    "paint_key",
+    "preset_colors",
+    "validate_colors",
+]

@@ -69,6 +69,9 @@ PATTERNS: tuple[Pattern, ...] = (
 )
 
 PATTERN_COUNT = len(PATTERNS)
+# UI sentinel for the hybrid firmware's per-LED Direct effect.  It is not a
+# stock VIA effect id and is never sent to unpatched firmware.
+PERKEY_EFFECT = PATTERN_COUNT
 DEFAULT_ON_EFFECT = 1
 
 

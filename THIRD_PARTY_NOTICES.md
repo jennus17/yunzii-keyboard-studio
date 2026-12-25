@@ -71,3 +71,16 @@ SOFTWARE.
 The app is built with third-party Python packages including `hidapi`,
 `Pillow`, `pystray`, `pycaw`, `comtypes`, `psutil`, and `PyInstaller`. Those
 packages remain under their respective licenses.
+
+## QMK_VIAL_YUNZII_B75_PRO_MAX / QMK / VialRGB (optional firmware only)
+
+The optional per-key firmware candidate in
+`firmware/yunzii-b75-pro-max-hybrid-v1.0.0` is a modified build of
+[lerch-florian/QMK_VIAL_YUNZII_B75_PRO_MAX](https://github.com/lerch-florian/QMK_VIAL_YUNZII_B75_PRO_MAX)
+at commit `6ae72d3c42bd0128d529a68ad19d9c3f5fc1f9fb`, which itself is based on
+QMK and VialRGB. That source is licensed under GPL-2.0-or-later; the individual
+files retain their upstream SPDX headers. The full GPL version 2 licence text
+is included at `firmware/yunzii-b75-pro-max-hybrid-v1.0.0/LICENSE`, together
+with the complete modified files and the source patch. This firmware is not
+distributed by or endorsed by Yunzii. It is not part of the app executable and
+is never flashed by Keyboard Studio.
