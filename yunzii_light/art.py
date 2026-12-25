@@ -12,7 +12,6 @@ from typing import Any
 
 from .colorutil import hsv_to_rgb, mix_rgb
 from .constants import PATTERNS, LightState
-from .display import DisplayConfig
 from .layout import KEYS
 
 DYN_TAG = "preview_dyn"
@@ -39,20 +38,6 @@ def knob_angle_degrees(percent: float | None) -> float:
         return -62.0
     clamped = max(0.0, min(100.0, float(percent)))
     return 135.0 + 270.0 * clamped / 100.0
-
-
-def key_index_at(px: float, py: float, left: float, top: float, unit: float) -> int | None:
-    """Map a canvas point to the illustrated keycap drawn there."""
-    grid_x = left + 15.0
-    grid_y = top + 11.0
-    for index, (_matrix, x, y, w, h, _label) in enumerate(KEYS):
-        x1 = grid_x + x * unit + 3.0
-        y1 = grid_y + y * unit + 3.0
-        x2 = x1 + w * unit - 6.0
-        y2 = y1 + h * unit - 6.0
-        if x1 <= px <= x2 and y1 <= py <= y2:
-            return index
-    return None
 
 
 def blend(color_a: str, color_b: str, t: float) -> str:
@@ -311,7 +296,6 @@ def draw_keyboard(
     lit: bool = True,
     tag: str = DYN_TAG,
     background: str = INPUT_BG,
-    display: DisplayConfig | None = None,
     knob_percent: float | None = None,
     knob_muted: bool = False,
 ) -> None:
@@ -327,17 +311,10 @@ def draw_keyboard(
     inset = 3.0
 
     colors: list[tuple[tuple[int, int, int], float]] = []
-    paints = [display.color_for(i) if display is not None else None for i in range(len(KEYS))]
     avg_r = avg_g = avg_b = 0.0
     active = 0
-    for index, (_matrix, x, y, w, h, _label) in enumerate(KEYS):
-        paint = paints[index]
-        if paint is not None:
-            # A painted keycap is display-only. It intentionally overrides the
-            # effect colour in the illustration, even when the LEDs are off.
-            rgb, level = _hex_rgb(paint), 1.0
-        else:
-            rgb, level = effect_rgb(state, x + w / 2.0, y + h / 2.0, t) if lit else ((0, 0, 0), 0.0)
+    for _matrix, x, y, w, h, _label in KEYS:
+        rgb, level = effect_rgb(state, x + w / 2.0, y + h / 2.0, t) if lit else ((0, 0, 0), 0.0)
         colors.append((rgb, level))
         if max(rgb) > 0:
             avg_r += rgb[0]
@@ -377,20 +354,13 @@ def draw_keyboard(
 
     # Keycaps and legends.
     arrow_glyphs = {"↑", "↓", "←", "→"}
-    for index, ((rgb, level), (_matrix, x, y, w, h, label)) in enumerate(zip(colors, KEYS)):
+    for (rgb, level), (_matrix, x, y, w, h, label) in zip(colors, KEYS):
         x1 = grid_x + x * unit + inset
         y1 = grid_y + y * unit + inset
         x2 = x1 + w * unit - inset * 2
         y2 = y1 + h * unit - inset * 2
-        paint = paints[index]
-        is_lit = (lit or paint is not None) and max(rgb) > 0
-        if paint is not None:
-            luminance = (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255.0
-            cap = blend("#0C1420", paint, 0.72 if luminance > 0.52 else 0.58)
-            edge = blend(cap, paint, 0.58)
-            sheen = blend(cap, "#FFFFFF", 0.16 if luminance > 0.52 else 0.10)
-            legend = "#0D1522" if luminance > 0.52 else blend(paint, "#FFFFFF", 0.42)
-        elif is_lit:
+        is_lit = lit and max(rgb) > 0
+        if is_lit:
             rgb_hex_value = rgb_hex(rgb)
             strength = max(rgb) / 255.0
             tint = 0.15 + 0.25 * strength
@@ -410,18 +380,17 @@ def draw_keyboard(
                 fill=sheen, tag=tag)
         rounded(canvas, x1 + 2.5, y2 - 3.2, x2 - 2.5, y2 - 1.2, 1.2,
                 fill=blend(sheen, "#FFFFFF", 0.035), tag=tag)
-        shown_label = display.label_for(index, label) if display is not None else label
-        if shown_label:
-            if shown_label in arrow_glyphs:
+        if label:
+            if label in arrow_glyphs:
                 font = ("Segoe UI Semibold", 12)
-            elif len(shown_label) == 1:
+            elif len(label) == 1:
                 font = ("Segoe UI Semibold", 10)
-            elif len(shown_label) <= 3:
+            elif len(label) <= 3:
                 font = ("Segoe UI Semibold", 9)
             else:
                 font = ("Segoe UI Semibold", 8)
             canvas.create_text((x1 + x2) / 2.0, (y1 + y2) / 2.0 - 0.4,
-                               text=shown_label, fill=legend, font=font, tags=(tag,))
+                               text=label, fill=legend, font=font, tags=(tag,))
 
     # Rotary knob in the top-right recess.
     kx = grid_x + 15.03 * unit

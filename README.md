@@ -1,37 +1,36 @@
 # Yunzii Light Studio
 
 A focused Windows desktop app for the **YUNZII B75 PRO MAX** keyboard. Control
-the stock RGB lighting — 20 effects, color, brightness, and speed — and make
-the on-screen keyboard illustration your own. Version 1.1 adds the preview
-keycap editor, notification-area controls, optional Windows startup, and a
-preview rotary knob that follows your Windows master volume.
+the stock RGB lighting — 20 effects, color, brightness, and speed — and
+customize the keyboard's built-in **160 × 96 LCD**: send your own picture or
+GIF, switch its screen, sync its clock, and clear a stored picture. Version
+1.2 also keeps the notification-area controls, optional Windows startup, and a
+preview rotary knob that follows Windows master volume.
 
-**The keyboard's built-in status LCD is separate.** The small screen between
-F12 and the volume knob — which shows battery, time/date, Caps Lock, connection
-and Windows/Mac mode information — is managed by the keyboard firmware. Light
-Studio does not edit or configure it. The preview keycap editor changes only
-the keyboard illustration on your PC.
+The old preview-only keycap editor has been **removed**. Customizing the
+preview's fake keycaps is not the same as customizing the keyboard's LCD. The
+**Customize LCD** window works with the real screen on the keyboard.
 
 ![Yunzii Light Studio in demo mode](docs/demo.png)
 
-*Demo mode: an offline simulated keyboard with sandboxed preferences.*
+*Demo mode: an offline simulated keyboard with sandboxed preferences and a
+simulated LCD. Nothing on real hardware changes.*
 
 ## First, the important connection bit
 
-**Changing the lighting requires a USB-C cable to the PC.** The stock firmware
-does not expose its RGB controls through the 2.4 GHz dongle or Bluetooth.
-When the dongle is connected, Light Studio detects the receiver, shows its
-battery reading when available, and explains that you need USB-C for lighting.
-It never sends vendor commands to make a wireless lighting mode work.
+**Changing the lighting or the keyboard LCD requires a USB-C cable to the
+PC.** The stock firmware does not expose these controls through the 2.4 GHz
+dongle or Bluetooth. With only the dongle connected, Light Studio detects the
+receiver, shows its battery reading when available, and explains that the
+keyboard needs USB-C. It never sends vendor commands to make a wireless
+lighting or LCD mode work.
 
 ![Light Studio detecting the 2.4G receiver and asking for a USB-C connection](docs/usb-required.png)
 
-Plug the keyboard in over USB-C, close any other VIA/QMK configurator that may
-be using the keyboard's raw HID interface, then start (or press **F5** in)
-Light Studio. No drivers, firmware flash, or administrator rights are needed.
-
-The preview’s keycap customizations and the Windows volume knob are desktop
-features only: they work even when no lighting-capable USB connection exists.
+Plug the keyboard in over USB-C, close any other VIA/QMK configurator or
+Yunzii web tool that may be using the keyboard's raw HID interface, then start
+(or press **F5** in) Light Studio. No drivers, firmware flash, or administrator
+rights are needed.
 
 ## Quick start
 
@@ -46,9 +45,10 @@ Want to look around without a keyboard attached? Run:
 ```
 
 Demo mode never opens USB/HID devices, never writes real settings or the
-Windows startup registry entry, and never changes hardware. Starting with
-`--minimized` opens straight to the notification area when the tray is
-available; for example: `.\dist\YunziiLightStudio.exe --demo --minimized`.
+Windows startup registry entry, and never changes hardware. Its LCD upload,
+clock sync, page change, and delete controls run against a simulated service.
+Starting with `--minimized` opens straight to the notification area when the
+tray is available; for example: `.\dist\YunziiLightStudio.exe --demo --minimized`.
 
 ### Run from source
 
@@ -62,9 +62,9 @@ python -m yunzii_light --demo
 ```
 
 `hidapi` supplies the native HID backend, Tkinter supplies the UI, `pystray`
-and Pillow provide the notification-area icon, and `pycaw`/`comtypes` read the
-Windows master volume. Tkinter is included with the standard Python Windows
-installer.
+and Pillow provide the notification-area icon and LCD image preparation, and
+`pycaw`/`comtypes` read the Windows master volume. Tkinter is included with
+the standard Python Windows installer.
 
 ## Using Light Studio
 
@@ -85,27 +85,42 @@ Changes apply live without being saved. If you unplug the keyboard or the
 connection is interrupted, the app keeps checking for it and reconnects
 automatically. **F5** asks it to look again immediately.
 
-### Customize the preview keycaps
+### Customize the keyboard LCD
 
-Click **Customize keycaps** at the top of the main window (the same action is
-available inside **Settings** as **Open keycap editor**). Click any key in the
-illustration, type a new legend of up to 10 characters on one line, and
-optionally choose a keycap color from the palette. Leave the legend empty to
-hide it on that key. The illustration updates as you type.
+Connect over USB-C and click **Customize LCD** in the main header (it is also
+available in **Settings** and the tray menu). The light-blue panel at the top
+is a local preview of the LCD; it does not send anything until you click
+**Send to LCD**.
 
-- **Clear this key** restores the selected key; **Reset all** restores the
-  whole illustration.
-- Keycap customizations are saved automatically and persist between launches.
-  They are stored per Windows user in
-  `%APPDATA%\YunziiLightStudio\settings.json`.
-- **This is illustration-only.** Custom legends and keycap colors never
-  change the keyboard's built-in status LCD, the real LEDs, the lighting
-  baseline, or anything saved on the keyboard. Only **Save to keyboard**
-  writes to the keyboard’s memory.
-- Demo mode keeps its keycap edits and settings in memory for that session,
-  so experimenting cannot change your real saved preferences.
+![The real LCD customizer with a prepared picture](docs/lcd-customizer.png)
 
-![The preview keycap editor with a custom Q key](docs/keycap-editor.png)
+- **Choose picture…** opens a still image (PNG, JPEG, BMP, WebP, or TIFF).
+  **Choose GIF…** opens an animated GIF. You can also try the built-in demo
+  picture and demo animation; demo controls only affect the simulation.
+- **Fit** keeps the whole image with black bars where needed. **Fill** covers
+  the 160 × 96 screen and crops the edges. **Stretch** fills the screen without
+  preserving the original aspect ratio. **Rotation** turns the picture by
+  90°, 180°, or 270°. The preview updates as you choose these options.
+- **GIF playback FPS** adjusts the speed from 1 to 60 frames per second. GIFs
+  are sampled to at most 160 frames; a long GIF is sampled evenly across the
+  source, and the suggested rate compensates for the original duration.
+- **Send to LCD** is the real action. For a picture, the app first removes the
+  picture currently shown by the LCD, uploads the new 160 × 96 RGB565 image,
+  and selects the picture page. For a GIF, it uploads the animation and selects
+  the GIF page. A transfer can take several seconds; keep the USB-C cable
+  connected until the status says it finished.
+- **Home**, **Picture**, and **GIF** switch the LCD page without uploading
+  anything. **Sync clock to this PC** sends the current local time and date from
+  this computer to the LCD.
+- **Clear stored picture** removes the picture currently on the LCD. It asks
+  for a second click before removing it.
+
+Picture and GIF uploads write to the keyboard's LCD storage (flash), so avoid
+repeating them unnecessarily. The LCD controls are separate from the lighting
+profile: they do not change your RGB effect, color, brightness, or the saved
+lighting profile, and changing the lighting does not overwrite your LCD picture.
+If you unplug or the LCD stops responding, reconnect USB-C and try again. Only
+one LCD operation runs at a time.
 
 ### Settings, the tray, startup, and volume
 
@@ -113,17 +128,17 @@ Open **Settings** from the main header or from the tray menu.
 
 ![Light Studio settings](docs/settings.png)
 
-- **Close to the tray** (on by default): clicking the window’s close button
+- **Close to the tray** (on by default): clicking the window's close button
   keeps Light Studio running in the notification area. Right-click its tray
   icon and choose **Quit Light Studio** to exit. If the tray is unavailable,
   closing exits normally. If there are unsaved lighting changes when you quit,
-  the app asks first.
+  the app asks first. An LCD transfer in progress also prevents quitting.
 - **Minimize to the tray** (off by default): minimizing the window hides its
   taskbar button and moves it to the tray instead.
 - **Start with Windows** (off by default): adds or removes a per-user entry
   named `YunziiLightStudio` under
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. It needs no
-  administrator rights and stores the command for this app’s current
+  administrator rights and stores the command for this app's current
   executable, or for `pythonw` plus the entry script when running from source.
   If you move the portable executable after enabling it, switch this setting
   off and on again so the stored path is refreshed.
@@ -131,7 +146,7 @@ Open **Settings** from the main header or from the tray menu.
   with `--minimized` and go straight to the tray. You can also use
   `--minimized` manually.
 - **Rotate the knob with Windows volume** (on by default): the preview knob
-  follows the current Windows default audio output’s master volume from 0 to
+  follows the current Windows default audio output's master volume from 0 to
   100%, turning from the lower left to the lower right. The pointer is muted
   grey while Windows volume is muted, and rests at its upper-right position
   when the master volume is unavailable or the option is off. The caption
@@ -140,136 +155,153 @@ Open **Settings** from the main header or from the tray menu.
   350 ms; while the window is in the tray, polling and preview animation are
   paused.
 
-The tray menu contains **Open Light Studio** (also the icon’s default action),
-**Customize keycaps…**, **Settings…**, and **Quit Light Studio**. The app needs
-a working notification area to stay resident; if tray startup fails it
-continues as a normal window and closing still exits cleanly.
+The tray menu contains **Open Light Studio** (also the icon's default action),
+**Customize LCD…**, **Settings…**, and **Quit Light Studio**. The app needs a
+working notification area to stay resident; if tray startup fails it continues
+as a normal window and closing still exits cleanly.
 
 ### A few useful details
 
-- The 20 pattern names are friendly names for the stock firmware’s 20 VIA RGB
-  Matrix modes. The app sends those modes’ numeric IDs directly; it does not
-  upload animation frames or custom firmware.
+- The 20 pattern names are friendly names for the stock firmware's 20 VIA RGB
+  Matrix modes. The app sends those modes' numeric IDs directly; it does not
+  upload animation frames, change the LCD, or flash custom keyboard firmware.
 - Color controls are most obvious in *Solid color* and other color-aware
   patterns. Some rainbow or reactive effects use their own colors and may
   react to hue only subtly, or not at all.
-- Hex input goes through the keyboard’s 8-bit HSV color model, so a hex value
+- Hex input goes through the keyboard's 8-bit HSV color model, so a hex value
   may come back a rounding step away (for example `#00FF01` instead of
   `#00FF00`). The field refreshes to the actual applied value.
 - The stock firmware scales mid-range brightness values internally. For
   example, sending `96` on the VIA `0–255` scale reads back as `95`. The app
   shows the value actually reported by the keyboard, so the slider may settle
   one step below the position you released. This is expected.
-- The keyboard preview is an illustration, not a camera feed. It shows the
-  selected effect and color approximately; individual LED diffusion, keycap
-  legends (except your preview keycap overrides), and exact animation timing will
-  differ on real hardware.
+- The keyboard illustration is an illustration, not a camera feed. It shows the
+  selected effect and color approximately; individual LED diffusion and exact
+  animation timing will differ on real hardware. It is no longer editable.
 - The 2.4G battery reading is best-effort. Some systems/dongles do not answer
   the battery query; the app then shows `BATTERY —` and still works normally.
-- Closing the app does not undo unsaved live changes. If you made changes and
-  want the old stored look back, reopen the app, connect, and choose Discard.
-  The app warns before exiting with unsaved non-demo changes. Discarding
-  lighting changes does not reset keycap or app preferences.
-- Your settings file can be removed to restore defaults. The keycap editor’s
-  **Reset all** or **Clear this key** only resets the illustration, not the
-  tray, startup, or volume preferences.
+- Closing the app does not undo unsaved live lighting changes. If you made
+  changes and want the old stored look back, reopen the app, connect, and choose
+  Discard. The app warns before exiting with unsaved non-demo changes.
+- Preferences live at `%APPDATA%\YunziiLightStudio\settings.json`. Removing
+  that file restores defaults. Old preview-keycap preferences are ignored.
 
 ## Compatibility and what was tested
 
-Target device: **YUNZII B75 PRO MAX with stock QMK/VIA firmware**, wired
-USB VID/PID `28E9:31C8`, raw HID usage page `0xFF60`, usage `0x61`, report ID 0.
-The app speaks VIA protocol `0x000C` and the standard VIA RGB Matrix custom
-channel directly over HID. It does not need the VIA website or app at runtime.
+Target device: **YUNZII B75 PRO MAX with stock QMK/VIA firmware**, wired USB
+VID/PID `28E9:31C8`, raw HID usage page `0xFF60`, usage `0x61`, report ID 0.
+The lighting uses VIA protocol `0x000C` and the standard VIA RGB Matrix
+custom channel. The LCD uses the same wired raw-HID collection with its
+separate 63-byte vendor command format. Neither needs the VIA or Yunzii web
+tools at runtime.
 
 On the development machine:
 
-- The keyboard was present through its **2.4G receiver** (`056D:C077`), with
-  no wired VIA lighting collection exposed. Light Studio enumerated it,
-  identified the wireless-only situation, and displayed the USB-C guidance.
-- A **wired YUNZII B75 PRO MAX** (`28E9:31C8`, stock VIA `0x000C`) was tested
-  over USB-C. The app opened its raw HID interface, read all five lighting
-  values, applied and read back brightness, effect, speed and HSV color
-  changes, restored the starting look, and received a save acknowledgement.
-  The service auto-connection used by the packaged app was also exercised
-  against that keyboard.
-- The **v1.1 preview keycap editor, settings persistence, tray/menu lifecycle,
-  Windows startup registration, and Windows volume adapter** are covered by
-  the test suite; the Windows startup test round-trips a real entry under a
-  separate test value name, and the source UI was rendered and inspected.
-  The packaged v1.1 executable was also smoke-tested against the connected
-  wired keyboard: it read the lighting state over USB, displayed the live
-  20% Windows master-volume reading on the preview knob, and closing its
-  window hid it to the tray while the process stayed resident.
-- **v1.1.1** renames the preview-only feature to **Customize keycaps** and
-  labels it clearly as separate from the keyboard's built-in status LCD.
-  The packaged build is checked for the updated label and version.
+- A **wired YUNZII B75 PRO MAX** was exercised over USB-C. Light Studio read
+  and changed all five lighting values, restored the starting look, and
+  verified a save acknowledgement. V1.2's LCD **Home page selection** and
+  **clock sync** (time and date) were sent to that connected keyboard and
+  acknowledged by it. Picture and GIF uploads were not written to the physical
+  keyboard during this verification, to avoid replacing its stored screen;
+  they are covered by protocol tests, simulated-HID transport tests, and the
+  demo UI workflow. The upstream `yunzii-b75-lcd` project documents still
+  picture upload as confirmed on the B75 hardware.
+- When only the **2.4G receiver** (`056D:C077`) is attached, Light Studio
+  enumerates it, shows its read-only battery status, and clearly directs you to
+  USB-C. 2.4G and Bluetooth lighting/LCD commands are out of scope.
+- The **LCD customizer, settings persistence, tray/menu lifecycle, Windows
+  startup registration, volume adapter, and packaged image preparation** are
+  covered by the automated test suite. Windows startup is tested with a real
+  per-user registry entry under a separate test value name; the settings,
+  startup, and volume interactions have also been rendered in the GUI.
+- The single-file v1.2 executable is built with PyInstaller and smoke-tested.
+  Version 1.2.0 is the LCD release. It retains the tray, startup, and volume
+  features added in 1.1.
 
-Only the B75 PRO MAX’s stock lighting was targeted. Reflashed firmware, other
-YUNZII models, vendor RGB desktop software protocols, Bluetooth lighting, and
-2.4G lighting are out of scope. The app never flashes firmware. Master-volume
-feedback covers the Windows default audio output. On systems without one
-(headless sessions, no active output, or restricted COM access), the knob
-rests and the preview reports the volume as unavailable.
+Only the B75 PRO MAX's stock lighting and LCD are targeted. Reflashed firmware,
+other YUNZII models, vendor cloud features, and Bluetooth/2.4G transfers are
+out of scope. The app never flashes keyboard firmware. Master-volume feedback
+covers the Windows default audio output; on systems without one (headless
+sessions, no active output, or restricted COM access), the knob rests and the
+preview reports volume as unavailable.
 
 ## Troubleshooting
 
 | What you see | What to try |
 | --- | --- |
-| “Connect via USB-C to light it up” while the dongle is attached | This is expected: wireless dongles cannot change lighting. Plug a USB-C **data** cable into the PC and keyboard. |
-| “Looking for a compatible wired keyboard…” with a cable attached | Try another USB port/cable, make sure the keyboard is in wired mode, close other VIA/QMK apps, and press **F5**. |
+| “Connect via USB-C to customize” while the dongle is attached | This is expected: the wireless receiver cannot change lighting or the LCD. Plug a USB-C **data** cable into the PC and keyboard. |
+| “Looking for a compatible wired keyboard…” with a cable attached | Try another USB port/cable, make sure the keyboard is in wired mode, close other VIA/QMK or Yunzii web tools, and press **F5**. |
 | “Found a lighting interface, but it did not answer” | Another program may hold the raw HID channel; close it, disconnect/reconnect, press **F5**. Alternatively the keyboard's firmware may not match stock VIA. |
 | “HID support is unavailable” | Reinstall the packaged app, or from source run `python -m pip install -r requirements.txt`. |
 | Pattern changed but colors look the same | Select a color-aware mode such as **Solid color** or **Breathing**, raise **Brightness**, and try a saturated color. Some effects ignore hue. |
 | Saved look did not survive a power cycle | Press **Save to keyboard** while connected and wait for the saved confirmation. Plain live changes are not persistent. |
-| Custom key legend or color does not appear on the physical keyboard | That is expected: the preview keycap editor customizes only the on-screen illustration. Lighting is controlled separately. |
-| I want to change the time, date, battery or mode shown on the keyboard's built-in LCD | Light Studio does not edit or configure that status LCD; it is managed by the keyboard firmware. Refer to Yunzii's keyboard manual for its built-in display controls. |
+| Send to LCD does nothing or reports a connection problem | Confirm the status pill says **Connected · wired USB**, keep the cable connected, close other keyboard tools, and try again. LCD transfers are unavailable on the 2.4G receiver. |
+| My LCD picture lands on the Home screen instead of the Picture screen | Press **Home** to return, then **Send to LCD**; a successful send selects the Picture page. Use **Picture** later to show it again without re-uploading. |
+| My LCD picture is cropped or stretched | Choose **Fit** to see the whole image with black bars, or change **Rotation**. **Fill** intentionally crops edges and **Stretch** intentionally changes proportions. |
+| My GIF plays at the wrong speed or is missing frames | Adjust **GIF playback FPS**. GIFs are capped at 160 frames and long ones are sampled evenly; use a shorter GIF for every frame. |
+| The LCD is stuck on “busy” or the app will not close | Wait for the transfer to finish. Do not unplug the keyboard mid-transfer. If it times out, reconnect USB-C and retry. |
+| I clicked Clear stored picture once and nothing was deleted | That is the confirmation step. Click it again to remove the picture on the LCD. |
 | No tray icon after closing the window | Check the hidden-icons overflow in the notification area. If the tray could not start, the app closes normally instead of living hidden. Use **Open Light Studio** from the tray menu, or launch with `--minimized` only once the tray is working. |
-| The knob rests or says “WINDOWS VOLUME · unavailable” | Windows did not provide a default audio output reading. Check the output device/audio service. The app still controls the keyboard lighting normally. |
+| The knob rests or says “WINDOWS VOLUME · unavailable” | Windows did not provide a default audio output reading. Check the output device/audio service. The app still controls the keyboard normally. |
 | Start with Windows does not find the app after moving the executable | Re-enable **Start with Windows** from the executable’s new location so the Run entry points at it. |
 
 ## Development
 
 ```powershell
 python -m pip install -r requirements-dev.txt
-python -m unittest discover -s tests -t . -v    # 87 tests
+python -m unittest discover -s tests -t . -v    # 111 tests
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
 
 The build script runs all tests, then builds the one-file Windows executable
-to `dist/YunziiLightStudio.exe`. The new desktop integrations are Windows
-features (system tray, registry startup, Windows master volume); their
-non-Windows fallbacks are non-fatal.
+to `dist/YunziiLightStudio.exe`. The desktop integrations are Windows features
+(system tray, registry startup, Windows master volume); their non-Windows
+fallbacks are non-fatal.
 
 ### Layout
 
 | Path | Purpose |
 | --- | --- |
-| `yunzii_light/protocol.py` | HID transport, VIA RGB Matrix commands, optional receiver battery query |
-| `yunzii_light/service.py` | Background connection loop, hot-plug recovery, command batching, demo device |
+| `yunzii_light/protocol.py` | HID transport, VIA RGB Matrix commands, raw report access, optional receiver battery query |
+| `yunzii_light/lcd_protocol.py` | Validated 160 × 96 LCD packet builders for clock, page, picture, GIF, and delete |
+| `yunzii_light/lcd_device.py` | Echo-checked LCD transport with bounded retries and settling delays |
+| `yunzii_light/lcd_image.py` | Still/GIF loading, fit modes, rotation, sampling, and RGB565 conversion |
+| `yunzii_light/lcd_ui.py` | **Customize LCD** window, local preview, file controls, and job status |
+| `yunzii_light/service.py` | Background connection loop, hot-plug recovery, lighting batching, LCD worker, demo device |
 | `yunzii_light/constants.py` | Pattern catalog, palette, VIA IDs and the `LightState` model |
 | `yunzii_light/colorutil.py` | Hex parsing and the HSV/RGB conversions shared by UI and protocol |
 | `yunzii_light/art.py` | Canvas drawing for the keyboard, volume knob, and illustrative animated previews |
 | `yunzii_light/layout.py` | Physical B75 PRO MAX key layout |
-| `yunzii_light/app.py` | Tkinter interface and interaction logic, tray and volume lifecycle |
-| `yunzii_light/display.py` | Preview-only key legend/keycap color overrides and normalization |
-| `yunzii_light/display_editor.py` | Preview keycap editor window (named "Customize keycaps" in the UI) |
-| `yunzii_light/settings.py` | Per-user preferences and atomic JSON store |
+| `yunzii_light/app.py` | Tkinter interface and interaction logic, tray/volume lifecycle, LCD job dispatch |
+| `yunzii_light/settings.py` | Per-user preferences, migration from v1, and atomic JSON store |
 | `yunzii_light/settings_ui.py` | Settings window |
 | `yunzii_light/startup.py` | HKCU Run registration and startup command builder |
 | `yunzii_light/tray.py` | `pystray` wrapper; menu callbacks enqueue work for Tk |
 | `yunzii_light/volume.py` | Read-only Windows default playback master volume adapter |
-| `tests/` | Protocol, color, preview, service, settings, desktop integration and UI tests |
+| `tests/` | Protocol, LCD, image, color, service, settings, desktop integration, and UI tests |
 | `scripts/build.ps1`, `YunziiLightStudio.spec` | Reproducible PyInstaller build |
+| `THIRD_PARTY_NOTICES.md` | LCD protocol attribution and MIT license notice |
 
 ### Protocol summary
 
-The wired lighting endpoint is found by VIA raw HID usage page `0xFF60`/usage
-`0x61`. Commands are 64-byte reports: `[command, channel, value_id, data…]`.
-The channel is RGB Matrix `3`; value IDs are brightness `1`, effect `2`,
-speed `3`, and HSV color `4`. The app reads the current state, sends
-`SET` (`0x07`) commands with the VIA no-EEPROM behavior, and uses the
-lighting-channel `SAVE` (`0x09`) only when you click **Save to keyboard**.
-With hidapi, the 64-byte report is written in a 65-byte buffer whose first
-byte is report ID `0`; reads return the 64 report bytes directly. The app
-creates a `hidapi` handle with `device()` and opens the enumerated interface
-with `open_path(path)`; reads use positive timeouts.
+The wired endpoint is found by vendor raw HID usage page `0xFF60` / usage
+`0x61`. Lighting commands are 64-byte reports shaped as
+`[command, channel, value_id, data…]`. The channel is RGB Matrix `3`; value
+IDs are brightness `1`, effect `2`, speed `3`, and HSV color `4`. The app reads
+the state, sends `SET` (`0x07`) commands with no-EEPROM behavior, and uses
+`SAVE` (`0x09`) only when you click **Save to keyboard**. With hidapi, the
+64-byte report is written in a 65-byte buffer whose first byte is report ID
+`0`; reads return the report bytes directly. The app creates a `hidapi` handle
+with `device()` and opens the enumerated interface with `open_path(path)`.
+
+The LCD channel uses validated frames sent through the same unnumbered raw-HID
+endpoint. Its inner header is `A5 5A`, a command, a 16-bit payload length, and
+a CRC16/MODBUS, followed by the payload. Only the three safe outer opcodes
+announce (`0x40`), data (`0x41`), and finish (`0x42`) can be emitted. Picture
+frames are 160 × 96 RGB565 (big-endian, 30,720 bytes). A clock sync sends the
+local time and date. GIF upload is capped at 160 frames and 60 FPS. The app
+checks echoes and retries busy/timeout responses a bounded number of times,
+but never marks an upload complete until every step has been acknowledged.
+The LCD command work is adapted from the MIT-licensed
+[`yunzii-b75-lcd`](https://github.com/syauqi/yunzii-b75-lcd) project; see
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).

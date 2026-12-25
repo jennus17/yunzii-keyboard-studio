@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .display import DisplayConfig
-
-SETTINGS_VERSION = 1
+SETTINGS_VERSION = 2
 
 
 def default_settings_path() -> Path:
@@ -27,7 +25,6 @@ class AppSettings:
     start_with_windows: bool = False
     start_minimized: bool = True
     show_volume: bool = True
-    display: DisplayConfig = field(default_factory=DisplayConfig)
 
     def copy(self) -> "AppSettings":
         return AppSettings(
@@ -36,7 +33,6 @@ class AppSettings:
             start_with_windows=self.start_with_windows,
             start_minimized=self.start_minimized,
             show_volume=self.show_volume,
-            display=self.display.copy(),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -47,7 +43,6 @@ class AppSettings:
             "start_with_windows": self.start_with_windows,
             "start_minimized": self.start_minimized,
             "show_volume": self.show_volume,
-            "display": self.display.to_dict(),
         }
 
     @classmethod
@@ -65,7 +60,8 @@ class AppSettings:
         result.start_with_windows = flag("start_with_windows")
         result.start_minimized = flag("start_minimized")
         result.show_volume = flag("show_volume")
-        result.display = DisplayConfig.from_dict(data.get("display"))
+        # Version 1 stored preview-only keycap edits under "display". They were
+        # never keyboard settings, so older files are loaded without that field.
         return result
 
 

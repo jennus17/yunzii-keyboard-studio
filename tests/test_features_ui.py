@@ -3,20 +3,18 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
+import tempfile
 import time
 import tkinter as tk
 import unittest
 from unittest import mock
 
+from PIL import Image
+
 from tests import test_ui as ui_helpers
-from yunzii_light import display_editor as editor_module
 from yunzii_light.app import KEY_LEFT, KEY_TOP, KEY_UNIT, LightStudioApp
 from yunzii_light.art import knob_angle_degrees
-from yunzii_light.display import (
-    DisplayConfig,
-    KeyOverride,
-)
-from yunzii_light.layout import KEYS
 from yunzii_light.service import LightService
 from yunzii_light.settings import (
     AppSettings,
@@ -24,8 +22,6 @@ from yunzii_light.settings import (
 )
 from yunzii_light.startup import MemoryStartup, StartupError
 from yunzii_light.volume import VolumeReading
-
-Q_INDEX = next(index for index, row in enumerate(KEYS) if row[5] == "Q")
 
 
 class FakeTray:
@@ -181,161 +177,172 @@ class FeatureUiTests(ui_helpers.TkTestCase):
             time.sleep(0.01)
         self.assertTrue(app._closing, "app should be closing")
 
-    # ----- dialogs and the preview keycap editor ----------------------------
+    # ----- LCD dialog, settings and startup -------------------------------
 
-    def test_preview_keycap_editor_has_clear_scope_and_does_not_claim_the_lcd(self):
+    @staticmethod
+    def click_hit(dialog, action):
+        box = dialog.hit_boxes[action]
+        dialog._on_click(mock.Mock(x=(box[0] + box[2]) / 2, y=(box[1] + box[3]) / 2))
+
+    def test_lcd_dialog_is_the_real_screen_customizer(self):
         app, _service = self.make_feature_demo()
-        self.assertIn("Customize keycaps", self.texts(app.canvas))
-        self.assertNotIn("Edit display", self.texts(app.canvas))
+        self.assertIn("Customize LCD", self.texts(app.canvas))
+        self.assertNotIn("Customize keycaps", self.texts(app.canvas))
         header = {name: (x1, y1, x2, y2) for x1, y1, x2, y2, name, _enabled in app._hit_header}
-        self.assertLessEqual(header["edit_display"][2], header["settings"][0],
-                             "the longer keycap-editor label must not overlap Settings")
+        self.assertLessEqual(header["lcd"][2], header["settings"][0],
+                             "the Customize LCD button must not overlap Settings")
         self.assertLess(header["settings"][2], 800,
                         "header buttons must leave room for the connection-status pill")
 
-        app.open_display_editor()
-        editor = app._display_editor
-        editor.window.withdraw()
-        self.assertEqual(editor.window.title(), "Customize keycaps — Yunzii Light Studio")
-        editor_text = " ".join(self.texts(editor.canvas))
-        self.assertIn("Customize keycaps", editor_text)
-        self.assertIn("keyboard's LCD", editor_text)
-        self.assertIn("NOT THE KEYBOARD LCD", editor_text)
-        self.assertNotIn("Keyboard display", editor_text)
-
-        app.open_settings()
-        dialog = app._settings_dialog
-        dialog.window.withdraw()
-        settings_text = " ".join(self.texts(dialog.canvas))
-        self.assertIn("PREVIEW KEYCAPS", settings_text)
-        self.assertIn("Make the illustration your own", settings_text)
-        self.assertIn("not your keyboard's LCD", settings_text)
-        self.assertIn("Open keycap editor", settings_text)
-        self.assertNotIn("Open display editor", settings_text)
-
-    def test_header_buttons_open_reusable_dialogs_and_settings_opens_editor(self):
-        app, _service = self.make_feature_demo()
-        edit_point = self.header_center(app, "edit_display")
-        settings_point = self.header_center(app, "settings")
-        app._on_press(mock.Mock(x=edit_point[0], y=edit_point[1]))
-        editor = app._display_editor
-        self.assertIsNotNone(editor)
-        editor.window.withdraw()
-        self.assertFalse(editor._closed)
-        app._on_press(mock.Mock(x=edit_point[0], y=edit_point[1]))
-        self.assertIs(editor, app._display_editor, "the editor is a singleton while open")
-
-        app._on_press(mock.Mock(x=settings_point[0], y=settings_point[1]))
-        dialog = app._settings_dialog
+        app.open_lcd_dialog()
+        dialog = app._lcd_dialog
         self.assertIsNotNone(dialog)
         dialog.window.withdraw()
-        self.assertFalse(dialog._closed)
-        app._on_press(mock.Mock(x=settings_point[0], y=settings_point[1]))
-        self.assertIs(dialog, app._settings_dialog)
-
-        ex1, ey1, ex2, ey2 = dialog.editor_box
-        dialog._on_click(mock.Mock(x=(ex1 + ex2) / 2, y=(ey1 + ey2) / 2))
-        self.assertIs(editor, app._display_editor)
-        dialog.close()
-        self.assertIsNone(app._settings_dialog)
-        editor.close()
-        self.assertIsNone(app._display_editor)
+        self.assertEqual(dialog.window.title(), "Customize LCD — Yunzii Light Studio")
+        text = " ".join(self.texts(dialog.canvas))
+        self.assertIn("Customize LCD", text)
+        self.assertIn("KEYBOARD LCD", text)
+        self.assertIn("Send to LCD", text)
+        self.assertIn("Sync clock to this PC", text)
+        self.assertIn("Clear stored picture", text)
+        self.assertIn("YOUR PICTURE OR GIF", text)
+        self.assertNotIn("Customize keycaps", text)
+        self.assertNotIn("keycap editor", text.lower())
+        for action in ("page:home", "page:picture", "page:gif", "sync_clock",
+                       "clear_picture", "choose_picture", "choose_gif"):
+            self.assertIn(action, dialog.hit_boxes)
+        self.assertNotIn("send", dialog.hit_boxes, "nothing can be sent before choosing a file")
 
         app.open_settings()
-        dialog = app._settings_dialog
-        dialog.window.withdraw()
-        cx, cy = ((dialog.close_box[0] + dialog.close_box[2]) / 2,
-                  (dialog.close_box[1] + dialog.close_box[3]) / 2)
-        dialog._on_click(mock.Mock(x=cx, y=cy))
+        settings = app._settings_dialog
+        settings.window.withdraw()
+        settings_text = " ".join(self.texts(settings.canvas))
+        self.assertIn("KEYBOARD LCD", settings_text)
+        self.assertIn("Make the screen on your keyboard yours", settings_text)
+        self.assertIn("Pictures, GIFs, clock sync and LCD pages over USB-C.", settings_text)
+        self.assertIn("Customize LCD", settings_text)
+        self.assertNotIn("PREVIEW KEYCAPS", settings_text)
+        self.assertNotIn("keycap editor", settings_text.lower())
+        self.assertNotIn("not your keyboard's LCD", settings_text)
+
+        ex1, ey1, ex2, ey2 = settings.editor_box
+        settings._on_click(mock.Mock(x=(ex1 + ex2) / 2, y=(ey1 + ey2) / 2))
+        self.assertIs(app._lcd_dialog, dialog, "the LCD editor is reused while open")
+        settings.close()
+        dialog.close()
         self.assertIsNone(app._settings_dialog)
+        self.assertIsNone(app._lcd_dialog)
 
-    def test_editor_edits_keycap_display_and_never_marks_lighting_dirty(self):
-        app, service = self.make_feature_demo()
+    def test_lcd_dialog_prepares_and_sends_a_real_picture_job(self):
+        app, _service = self.make_feature_demo()
         before = app.state.as_dict()
-        app.open_display_editor()
-        ed = app._display_editor
-        ed.window.withdraw()
-        self.assertEqual(ed.selected_index, 0)
-        qx, qy = self.point_over_key(
-            Q_INDEX, editor_module.KEY_LEFT, editor_module.KEY_TOP, editor_module.KEY_UNIT
-        )
-        ed._on_click(mock.Mock(x=qx, y=qy))
-        self.assertEqual(ed.selected_index, Q_INDEX)
-        self.assertEqual(ed.legend_var.get(), "Q")
+        app.open_lcd_dialog()
+        dialog = app._lcd_dialog
+        dialog.window.withdraw()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "badge.png"
+            Image.new("RGB", (200, 100), (25, 120, 200)).save(path)
+            self.assertTrue(dialog.load_picture(path))
+            self.assertEqual(dialog._source_kind, "picture")
+            prepared = dialog.prepared
+            self.assertEqual(len(prepared.pixels), 30720)
+            self.assertEqual(prepared.image.size, (160, 96))
+            self.assertIn("badge.png", self.texts(dialog.canvas))
+            self.assertIn("send", dialog.hit_boxes)
+            original_pixels = prepared.pixels
 
-        ed.legend_var.set("LAUNCH")
-        self.assertEqual(app.settings.display.keys[Q_INDEX].legend, "LAUNCH")
-        self.assertEqual(self.store.load().display.keys[Q_INDEX].legend, "LAUNCH")
-        self.assertIn("LAUNCH", self.texts(ed.canvas))
-        self.assertIn("LAUNCH", self.texts(app.canvas))
-        self.assertEqual(app.state.as_dict(), before)
-        self.assertFalse(app.dirty)
+            self.click_hit(dialog, "fit:crop")
+            self.assertEqual(dialog.fit, "crop")
+            self.assertEqual(dialog.prepared.fit, "crop")
+            self.click_hit(dialog, "rotation:90")
+            self.assertEqual(dialog.rotation, 90)
+            self.assertEqual(dialog.prepared.rotation, 90)
+            self.assertNotEqual(dialog.prepared.pixels, original_pixels)
+            self.assertEqual(app.state.as_dict(), before)
+            self.assertFalse(app.dirty)
 
-        ed.legend_var.set("ABCDEFGHIJKLM")
-        self.assertEqual(ed.legend_var.get(), "ABCDEFGHIJ")
-        self.assertEqual(app.settings.display.keys[Q_INDEX].legend, "ABCDEFGHIJ")
-        self.assertIn("ABCDEFGHIJ", self.texts(app.canvas))
-        ed.legend_var.set("Line\nBreak")
-        self.assertEqual(app.settings.display.keys[Q_INDEX].legend, "Line Break")
-        self.assertEqual(ed.legend_var.get(), "Line Break")
+            self.click_hit(dialog, "send")
+            self.assertTrue(ui_helpers.pump_until(
+                self.root,
+                lambda: not app.lcd_busy and app.lcd_current_page() == "picture",
+            ))
+            self.assertIn("Picture sent and selected on the LCD.", " ".join(self.texts(dialog.canvas)))
+            self.assertEqual(app.lcd_job_snapshot()["state"], "done")
+            self.assertEqual(app.lcd_job_snapshot()["action"], "upload_picture")
+            self.assertEqual(app.state.as_dict(), before)
+            self.assertFalse(app.dirty)
 
-        # Pick Citrus. Editing the legend after that must not undo the color.
-        ed.legend_var.set("LAUNCH")
-        swatch_x = None
-        for box, kind, value, enabled in ed._actions:
-            if kind == "color" and value == "#D9F26B":
-                swatch_x, swatch_y = (box[0] + box[2]) / 2, 541
-                ed._on_click(mock.Mock(x=swatch_x, y=swatch_y))
-                break
-        self.assertIsNotNone(swatch_x, "Citrus swatch should exist")
-        override = app.settings.display.keys[Q_INDEX]
-        self.assertEqual(override.color, "#D9F26B")
-        self.assertEqual(override.legend, "LAUNCH")
-        self.assertEqual(app.settings.display.label_for(Q_INDEX, "Q"), "LAUNCH")
-        self.assertEqual(self.store.load().display.keys[Q_INDEX].color, "#D9F26B")
-        self.assertFalse(app.dirty)
-        self.assertEqual(app.state.as_dict(), before)
+            self.click_hit(dialog, "page:home")
+            self.assertTrue(ui_helpers.pump_until(
+                self.root, lambda: not app.lcd_busy and app.lcd_current_page() == "home"
+            ))
+            self.assertIn("Home screen selected on the LCD.", " ".join(self.texts(dialog.canvas)))
 
-        # A blank legend hides only the text; the custom keycap color remains.
-        ed.legend_var.set("")
-        override = app.settings.display.keys[Q_INDEX]
-        self.assertEqual(override.legend, "")
-        self.assertEqual(app.settings.display.label_for(Q_INDEX, "Q"), "")
-        self.assertEqual(override.color, "#D9F26B")
-        self.assertNotIn("LAUNCH", self.texts(app.canvas))
+            self.click_hit(dialog, "sync_clock")
+            self.assertTrue(ui_helpers.pump_until(
+                self.root,
+                lambda: not app.lcd_busy
+                and app.lcd_job_snapshot()["action"] == "clock"
+                and app.lcd_job_snapshot()["state"] == "done",
+            ))
+            self.assertIn("Clock synced with this computer.", " ".join(self.texts(dialog.canvas)))
 
-        ed._on_click(mock.Mock(x=qx, y=qy))
-        clear_box = next(box for box, kind, value, enabled in ed._actions if kind == "clear_key")
-        ed._on_click(mock.Mock(x=(clear_box[0] + clear_box[2]) / 2, y=(clear_box[1] + clear_box[3]) / 2))
-        self.assertNotIn(Q_INDEX, app.settings.display.keys)
-        self.assertEqual(ed.legend_var.get(), "Q")
-        self.assertIn("Q", self.texts(app.canvas))
-        self.assertIsNone(ed._hit_action(qx, qy), "clicking a key must not activate a property button")
+            self.click_hit(dialog, "clear_picture")
+            self.assertTrue(dialog._confirm_clear)
+            self.assertIn("Click again to confirm removal", " ".join(self.texts(dialog.canvas)))
+            self.click_hit(dialog, "clear_picture")
+            self.assertTrue(ui_helpers.pump_until(
+                self.root,
+                lambda: not app.lcd_busy
+                and app.lcd_job_snapshot()["action"] == "delete_picture"
+                and app.lcd_job_snapshot()["state"] == "done",
+            ))
+            self.assertIn("Stored picture removed from the LCD.", " ".join(self.texts(dialog.canvas)))
+            self.assertEqual(app.state.as_dict(), before, "LCD work must never edit RGB settings")
+            self.assertFalse(app.dirty)
+        dialog.close()
+        self.assertIsNone(app._lcd_dialog)
 
-        # Customize two keys, close, then reopen: it starts on the first one and
-        # restores the value in the entry.
-        ed.legend_var.set("START")
-        esc_override = KeyOverride(color="#FF8E7A")
-        app.set_display_color(0, "#FF8E7A")
-        ed.close()
-        self.assertIsNone(app._display_editor)
-        app.open_display_editor()
-        ed2 = app._display_editor
-        ed2.window.withdraw()
-        self.assertEqual(ed2.selected_index, 0)
-        self.assertEqual(ed2.legend_var.get(), "Esc")
-        self.assertIn("2 keys customized", " ".join(self.texts(ed2.canvas)))
-        self.assertEqual(app.settings.display.keys[0], esc_override)
+    def test_lcd_dialog_gif_playback_and_upload(self):
+        app, _service = self.make_feature_demo()
+        before = app.state.as_dict()
+        app.open_lcd_dialog()
+        dialog = app._lcd_dialog
+        dialog.window.withdraw()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pulse.gif"
+            frames = [Image.new("RGB", (96, 96), color) for color in ((255, 0, 0), (0, 255, 0), (0, 0, 255))]
+            frames[0].save(path, save_all=True, append_images=frames[1:], duration=100, loop=0)
+            self.assertTrue(dialog.load_animation(path))
+            self.assertEqual(dialog._source_kind, "gif")
+            self.assertEqual(len(dialog.prepared.frames), 3)
+            self.assertEqual(len(dialog.prepared.pixels), 3)
+            self.assertTrue(1 <= dialog.fps <= 60)
+            start_fps = dialog.fps
+            if start_fps < 60:
+                self.click_hit(dialog, "fps_up")
+                self.assertGreater(dialog.fps, start_fps)
+                self.click_hit(dialog, "fps_down")
+                self.assertEqual(dialog.fps, start_fps)
+            else:
+                self.click_hit(dialog, "fps_down")
+                self.assertLess(dialog.fps, start_fps)
+                self.click_hit(dialog, "fps_up")
+                self.assertEqual(dialog.fps, start_fps)
+            self.assertIn("GIF", " ".join(self.texts(dialog.canvas)))
+            self.assertIn("send", dialog.hit_boxes)
 
-        ed2._select_key(Q_INDEX)
-        self.assertEqual(ed2.legend_var.get(), "START")
-        ed2.window.withdraw()
-        reset_box = next(box for box, kind, value, enabled in ed2._actions if kind == "reset_all")
-        ed2._on_click(mock.Mock(x=(reset_box[0] + reset_box[2]) / 2, y=(reset_box[1] + reset_box[3]) / 2))
-        self.assertFalse(app.settings.display.keys)
-        self.assertEqual(ed2.legend_var.get(), "Q")
-        self.assertEqual(self.store.load().display, DisplayConfig())
-        self.assertEqual(app.state.as_dict(), before)
+            self.click_hit(dialog, "send")
+            self.assertTrue(ui_helpers.pump_until(
+                self.root, lambda: not app.lcd_busy and app.lcd_current_page() == "gif"
+            ))
+            self.assertIn("Animation sent and selected on the LCD.", " ".join(self.texts(dialog.canvas)))
+            self.assertEqual(app.lcd_job_snapshot()["action"], "upload_gif")
+            self.assertEqual(app.lcd_job_snapshot()["state"], "done")
+            self.assertEqual(app.state.as_dict(), before)
+            self.assertFalse(app.dirty)
+        dialog.close()
+        self.assertIsNone(app._lcd_dialog)
 
     # ----- settings, startup registration, and volume visibility ----------
 
@@ -477,17 +484,17 @@ class FeatureUiTests(ui_helpers.TkTestCase):
         tray = self.trays[-1]
         self.assertTrue(tray.running)
         app.open_settings()
-        app.open_display_editor()
-        dialog, editor = app._settings_dialog, app._display_editor
+        app.open_lcd_dialog()
+        dialog, lcd_dialog = app._settings_dialog, app._lcd_dialog
         dialog.window.withdraw()
-        editor.window.withdraw()
+        lcd_dialog.window.withdraw()
 
         app._on_window_close()
         self.assertTrue(app._hidden)
         self.assertTrue(dialog._closed)
-        self.assertTrue(editor._closed)
+        self.assertTrue(lcd_dialog._closed)
         self.assertIsNone(app._settings_dialog)
-        self.assertIsNone(app._display_editor)
+        self.assertIsNone(app._lcd_dialog)
         self.assertIsNone(app._volume_after_id)
         self.assertEqual(str(self.root.state()), "withdrawn")
         self.assertFalse(app._closing)
@@ -506,9 +513,9 @@ class FeatureUiTests(ui_helpers.TkTestCase):
         self.assertEqual(str(self.root.state()), "normal")
         self.root.withdraw()
 
-        tray.send("editor")
-        self.assertTrue(ui_helpers.pump_until(self.root, lambda: app._display_editor is not None))
-        app._display_editor.window.withdraw()
+        tray.send("lcd")
+        self.assertTrue(ui_helpers.pump_until(self.root, lambda: app._lcd_dialog is not None))
+        app._lcd_dialog.window.withdraw()
         tray.send("settings")
         self.assertTrue(ui_helpers.pump_until(self.root, lambda: app._settings_dialog is not None))
         app._settings_dialog.window.withdraw()
@@ -572,17 +579,6 @@ class FeatureUiTests(ui_helpers.TkTestCase):
         self.assertTrue(ui_helpers.pump_until(self.root, lambda: not self.app._hidden))
         self.assertTrue(ui_helpers.pump_until(self.root, lambda: self.app._volume_after_id is not None))
         self.assertGreater(self.volume.read_calls, 0)
-
-    def test_display_config_defaults_do_not_modify_lighting_state(self):
-        app, service = self.make_feature_demo()
-        before = app.state.as_dict()
-        app.set_display_legend(Q_INDEX, "HELLO")
-        app.set_display_color(Q_INDEX, "#D9F26B")
-        app.clear_display_key(Q_INDEX)
-        app.reset_display()
-        self.assertEqual(app.state.as_dict(), before)
-        self.assertFalse(app.dirty)
-
 
 if __name__ == "__main__":
     unittest.main()

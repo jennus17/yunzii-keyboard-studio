@@ -12,14 +12,6 @@ from pathlib import Path
 from unittest import mock
 
 from yunzii_light import art, startup
-from yunzii_light.display import (
-    DISPLAY_COLORS,
-    DisplayConfig,
-    KeyOverride,
-    normalize_display_color,
-    normalize_legend,
-)
-from yunzii_light.layout import KEY_COUNT, KEYS
 from yunzii_light.settings import (
     AppSettings,
     MemorySettingsStore,
@@ -36,123 +28,6 @@ from yunzii_light.tray import TrayIcon
 from yunzii_light.volume import VolumeReading, WindowsMasterVolume
 
 
-Q_INDEX = next(index for index, key in enumerate(KEYS) if key[5] == "Q")
-SPACE_INDEX = next(index for index, key in enumerate(KEYS) if key[5] == "")
-E_INDEX = next(index for index, key in enumerate(KEYS) if key[5] == "E")
-
-
-class DisplayConfigTests(unittest.TestCase):
-    def test_legend_is_single_line_and_limited_to_ten_characters(self):
-        self.assertEqual(normalize_legend(None), "")
-        self.assertEqual(normalize_legend("  Q  "), "Q")
-        self.assertEqual(normalize_legend("  PLAY\nNEXT  "), "PLAY NEXT")
-        self.assertEqual(normalize_legend("ABCDEFGHIJKLMN"), "ABCDEFGHIJ")
-        self.assertEqual(normalize_legend("1234567890"), "1234567890")
-
-    def test_legend_override_handles_defaults_hidden_labels_and_colors(self):
-        config = DisplayConfig()
-        self.assertEqual(config.set_legend(Q_INDEX, "  Q  ", "Q"), "Q")
-        self.assertFalse(config.keys, "Typing the default should not create an override")
-
-        self.assertEqual(config.set_legend(Q_INDEX, "   ", "Q"), "")
-        self.assertEqual(config.label_for(Q_INDEX, "Q"), "")
-        self.assertEqual(config.color_for(Q_INDEX), None)
-        self.assertEqual(config.keys[Q_INDEX], KeyOverride(legend=""))
-
-        self.assertEqual(config.set_legend(Q_INDEX, "LAUNCH NOW!!", "Q"), "LAUNCH NOW")
-        self.assertEqual(config.label_for(Q_INDEX, "Q"), "LAUNCH NOW")
-        self.assertEqual(config.set_color(Q_INDEX, " #d9f26b "), "#D9F26B")
-        self.assertEqual(
-            config.keys[Q_INDEX], KeyOverride(legend="LAUNCH NOW", color="#D9F26B")
-        )
-        self.assertEqual(config.label_for(Q_INDEX, "Q"), "LAUNCH NOW")
-
-        self.assertIsNone(config.set_color(Q_INDEX, None))
-        self.assertEqual(config.keys[Q_INDEX], KeyOverride(legend="LAUNCH NOW"))
-        self.assertEqual(config.set_legend(Q_INDEX, "Q", "Q"), "Q")
-        self.assertNotIn(Q_INDEX, config.keys)
-
-        # The space bar has a blank default: blank stays default, text overrides it.
-        config.set_legend(SPACE_INDEX, " ", "")
-        self.assertEqual(config.keys, {})
-        config.set_legend(SPACE_INDEX, "SPACE", "")
-        self.assertEqual(config.label_for(SPACE_INDEX, ""), "SPACE")
-
-    def test_invalid_colors_and_indices_leave_display_untouched(self):
-        config = DisplayConfig()
-        config.set_legend(Q_INDEX, "LAUNCH", "Q")
-        before = config.copy()
-        for invalid in ("red", "#fff", "#12345G", "#1234567", 123, "123456"):
-            with self.subTest(color=invalid):
-                with self.assertRaises(ValueError):
-                    config.set_color(Q_INDEX, invalid)
-                self.assertEqual(config.keys, before.keys)
-        self.assertEqual(normalize_display_color(None), None)
-        self.assertEqual(normalize_display_color("#abcdef"), "#ABCDEF")
-        self.assertEqual(len(DISPLAY_COLORS), 10)
-        self.assertEqual(len({hex_value for _name, hex_value in DISPLAY_COLORS}), 10)
-        for bad_index in (-1, KEY_COUNT, True, False, "1", 1.0):
-            with self.subTest(index=bad_index):
-                with self.assertRaises(IndexError):
-                    config.set_legend(bad_index, "NOPE", "Q")
-                with self.assertRaises(IndexError):
-                    config.set_color(bad_index, "#112233")
-                with self.assertRaises(IndexError):
-                    config.clear_key(bad_index)
-
-    def test_copy_and_json_round_trip_are_independent(self):
-        config = DisplayConfig()
-        config.set_legend(Q_INDEX, "LAUNCH", "Q")
-        config.set_color(E_INDEX, "#63e6be")
-        copied = config.copy()
-        copied.set_color(Q_INDEX, "#ff8a5b")
-        copied.clear_key(E_INDEX)
-        self.assertEqual(config.keys[Q_INDEX], KeyOverride("LAUNCH"))
-        self.assertEqual(config.keys[E_INDEX], KeyOverride(color="#63E6BE"))
-
-        payload = config.to_dict()
-        self.assertEqual(
-            payload,
-            {
-                "keys": {
-                    str(Q_INDEX): {"legend": "LAUNCH"},
-                    str(E_INDEX): {"color": "#63E6BE"},
-                }
-            },
-        )
-        self.assertEqual(DisplayConfig.from_dict(payload).to_dict(), payload)
-        self.assertTrue(config.has_customization(Q_INDEX))
-        config.clear()
-        self.assertTrue(config.is_empty())
-
-    def test_from_dict_is_forgiving_and_normalises_serialized_values(self):
-        payload = {
-            "keys": {
-                str(Q_INDEX): {"legend": "  one two three four  ", "color": "#abcdef"},
-                str(E_INDEX): {"legend": 123, "color": "not-a-color"},
-                str(SPACE_INDEX): {"legend": "", "color": None},
-                "bad": {"legend": "NO"},
-                "1.5": {"legend": "NO"},
-                str(KEY_COUNT): {"legend": "NO"},
-                "-1": {"legend": "NO"},
-                str(0): "not a dict",
-                "01": {"color": "#123456"},
-            }
-        }
-        parsed = DisplayConfig.from_dict(payload)
-        self.assertEqual(
-            parsed.keys[Q_INDEX],
-            KeyOverride(legend="one two th", color="#ABCDEF"),
-        )
-        self.assertNotIn(E_INDEX, parsed.keys)
-        # Space bar's serialized blank default does not create an override.
-        self.assertNotIn(SPACE_INDEX, parsed.keys)
-        self.assertIn(1, parsed.keys)
-        self.assertEqual(parsed.keys[1], KeyOverride(color="#123456"))
-        for invalid in (None, [], {"keys": None}, {"keys": []}, "bad"):
-            self.assertTrue(DisplayConfig.from_dict(invalid).is_empty())
-
-
 class SettingsTests(unittest.TestCase):
     def test_defaults_and_round_trip_are_strict_about_boolean_types(self):
         settings = AppSettings()
@@ -163,9 +38,11 @@ class SettingsTests(unittest.TestCase):
         self.assertTrue(settings.show_volume)
         settings.close_to_tray = False
         settings.show_volume = False
-        settings.display.set_color(Q_INDEX, "#5cc8ff")
+        settings.minimize_to_tray = True
+        settings.start_minimized = False
         reloaded = AppSettings.from_dict(settings.to_dict())
         self.assertEqual(reloaded, settings)
+        self.assertNotIn("display", settings.to_dict())
 
         malformed = AppSettings.from_dict(
             {
@@ -174,7 +51,6 @@ class SettingsTests(unittest.TestCase):
                 "start_with_windows": [],
                 "start_minimized": None,
                 "show_volume": 0,
-                "display": {"keys": {str(0): {"color": "#112233"}}},
                 "unknown": "ignored",
             }
         )
@@ -184,7 +60,15 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(malformed.start_with_windows, defaults.start_with_windows)
         self.assertEqual(malformed.start_minimized, defaults.start_minimized)
         self.assertEqual(malformed.show_volume, defaults.show_volume)
-        self.assertEqual(malformed.display.color_for(0), "#112233")
+        self.assertEqual(malformed, defaults)
+        # v1 preview-only keycap edits are ignored and disappear on the next save.
+        legacy = AppSettings.from_dict(
+            {"version": 1, "close_to_tray": False,
+             "display": {"keys": {"0": {"legend": "LAUNCH", "color": "#112233"}}}}
+        )
+        self.assertFalse(legacy.close_to_tray)
+        self.assertEqual(legacy.to_dict()["version"], 2)
+        self.assertNotIn("display", legacy.to_dict())
         for invalid in (None, [], "settings", 42):
             self.assertEqual(AppSettings.from_dict(invalid), AppSettings())
 
@@ -200,14 +84,13 @@ class SettingsTests(unittest.TestCase):
                 start_minimized=False,
                 show_volume=False,
             )
-            settings.display.set_legend(Q_INDEX, "LAUNCH", "Q")
-            settings.display.set_color(E_INDEX, "#63E6BE")
             store.save(settings)
             self.assertTrue(path.is_file())
             temporary = path.with_name(path.name + ".tmp")
             self.assertFalse(temporary.exists())
             raw = path.read_text(encoding="utf-8")
-            self.assertIn('"version": 1', raw)
+            self.assertIn('"version": 2', raw)
+            self.assertNotIn('"display"', raw)
             self.assertEqual(store.load(), settings)
 
             original = raw
@@ -228,16 +111,16 @@ class SettingsTests(unittest.TestCase):
         first = store.load()
         self.assertEqual(first, AppSettings())
         first.close_to_tray = False
-        first.display.set_color(Q_INDEX, "#112233")
+        first.minimize_to_tray = True
         self.assertTrue(store.load().close_to_tray)
-        self.assertEqual(store.load().display.keys, {})
+        self.assertFalse(store.load().minimize_to_tray)
         store.save(first)
         second = store.load()
         self.assertEqual(second, first)
         second.close_to_tray = True
-        second.display.clear()
+        second.minimize_to_tray = False
         self.assertFalse(store.load().close_to_tray)
-        self.assertEqual(store.load().display.color_for(Q_INDEX), "#112233")
+        self.assertTrue(store.load().minimize_to_tray)
 
     def test_default_path_is_per_user_and_respects_appdata(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -544,14 +427,14 @@ class TrayTests(unittest.TestCase):
         entries = [item for item in icon.menu.items if item is not Menu.SEPARATOR]
         self.assertEqual(
             [item.text for item in entries],
-            ["Open Light Studio", "Customize keycaps…", "Settings…", "Quit Light Studio"],
+            ["Open Light Studio", "Customize LCD…", "Settings…", "Quit Light Studio"],
         )
         self.assertEqual([item.default for item in entries], [True, False, False, False])
         for item in entries:
             self.assertEqual(item.action(icon, item), None)
         self.assertEqual(
             [commands.get_nowait() for _ in range(4)],
-            ["show", "editor", "settings", "quit"],
+            ["show", "lcd", "settings", "quit"],
         )
         self.assertTrue(tray.notify("Still here", "Yunzii"))
         self.assertEqual(icon.notifications, [("Still here", "Yunzii")])

@@ -9,7 +9,9 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from . import lcd_protocol as lcdp
 from .constants import LightState
+from .lcd_device import LcdDevice
 from .protocol import (
     DeviceUnavailable,
     HidBackendUnavailable,
@@ -112,6 +114,7 @@ class LightService:
         self._factory = factory
         self._demo_state = demo_state
         self._status_key: Any = None
+        self._lcd_busy = False
 
     # ---- public API -----------------------------------------------------
 
@@ -139,6 +142,49 @@ class LightService:
 
     def reconnect_now(self) -> None:
         self._submit("reconnect")
+
+    # ---- LCD jobs (always performed on the HID thread) ---------------------
+
+    @property
+    def lcd_busy(self) -> bool:
+        return self._lcd_busy
+
+    def lcd_sync_clock(self) -> None:
+        self._submit("lcd", {"action": "clock"})
+
+    def lcd_set_page(self, page: str) -> None:
+        if page not in lcdp.PAGES:
+            raise KeyError(page)
+        self._submit("lcd", {"action": "page", "page": page})
+
+    def lcd_upload_picture(
+        self, pixels: bytes, *, title: str = "picture", replace: bool = False
+    ) -> None:
+        if len(pixels) != lcdp.LCD_FRAME_BYTES:
+            raise ValueError(f"A picture needs exactly {lcdp.LCD_FRAME_BYTES} bytes of RGB565")
+        self._submit(
+            "lcd",
+            {
+                "action": "upload_picture",
+                "pixels": bytes(pixels),
+                "title": title,
+                "replace": bool(replace),
+            },
+        )
+
+    def lcd_upload_gif(
+        self, frames: Any, fps: int, *, title: str = "GIF"
+    ) -> None:
+        # Validate cheaply up front; the worker builds the actual packets.
+        frozen = tuple(bytes(frame) for frame in frames)
+        lcdp.tx_gif(frozen, fps)
+        self._submit(
+            "lcd",
+            {"action": "upload_gif", "frames": frozen, "fps": int(fps), "title": title},
+        )
+
+    def lcd_clear_picture(self) -> None:
+        self._submit("lcd", {"action": "delete_picture"})
 
     def close(self, timeout: float = 2.0) -> None:
         self._stop.set()
@@ -205,9 +251,15 @@ class LightService:
         try:
             while not self._stop.is_set():
                 if device is None:
-                    action, _payload = self._pop_request()
+                    action, payload = self._pop_request()
                     if action == "stop":
                         break
+                    if action == "lcd":
+                        self._emit_lcd_error(
+                            payload,
+                            "Connect the keyboard over USB-C before sending anything to its LCD.",
+                        )
+                        continue
                     if action == "reconnect":
                         next_scan = 0.0
                         next_battery = 0.0
@@ -276,6 +328,20 @@ class LightService:
                         state = None
                         next_scan = time.monotonic() + 0.05
                         next_battery = 0.0
+                        continue
+                    if action == "lcd":
+                        try:
+                            self._run_lcd_job(device, payload)
+                        except ViaError as exc:
+                            self._emit_lcd_error(payload, self._friendly_lcd_error(exc))
+                            self._connection_failed(device, exc)
+                            device = None
+                            state = None
+                            next_scan = time.monotonic() + 0.05
+                            next_battery = 0.0
+                        except Exception as exc:
+                            log.exception("Could not prepare the LCD job")
+                            self._emit_lcd_error(payload, f"That file couldn't be sent: {exc}")
                         continue
                     try:
                         if action == "set":
@@ -350,6 +416,115 @@ class LightService:
 
     def _connection_failed(self, device: Any, exc: ViaError) -> None:
         self._lose_connection(device, str(exc) or exc.__class__.__name__)
+
+    # ---- LCD worker helpers ------------------------------------------------
+
+    @staticmethod
+    def _lcd_action_title(job: dict[str, Any]) -> str:
+        return {
+            "clock": "clock sync",
+            "page": "screen change",
+            "upload_picture": "picture",
+            "upload_gif": "animation",
+            "delete_picture": "picture removal",
+        }.get(str(job.get("action", "")), "LCD job")
+
+    def _emit_lcd_error(self, job: Any, message: str) -> None:
+        details = job if isinstance(job, dict) else {}
+        self._emit(
+            {
+                "type": "lcd_error",
+                "action": details.get("action", ""),
+                "title": details.get("title", self._lcd_action_title(details)),
+                "message": message,
+            }
+        )
+
+    @staticmethod
+    def _friendly_lcd_error(exc: ViaError) -> str:
+        detail = str(exc).strip() or exc.__class__.__name__
+        return f"The LCD didn't answer ({detail}). Reconnect USB-C and try again."
+
+    @staticmethod
+    def _lcd_steps(job: dict[str, Any]) -> list[lcdp.LcdStep]:
+        action = job.get("action")
+        if action == "clock":
+            return lcdp.tx_time()
+        if action == "page":
+            return lcdp.tx_page(str(job["page"]))
+        if action == "upload_picture":
+            return lcdp.tx_picture(job["pixels"], replace=bool(job.get("replace", False)))
+        if action == "upload_gif":
+            return lcdp.tx_gif(list(job["frames"]), int(job["fps"])) + lcdp.tx_page("gif")
+        if action == "delete_picture":
+            return lcdp.tx_clear_picture()
+        raise ValueError(f"Unknown LCD action: {action!r}")
+
+    def _run_lcd_job(self, device: Any, job: dict[str, Any]) -> None:
+        steps = self._lcd_steps(job)
+        if not steps:
+            raise RuntimeError("The LCD job had no packets")
+        action = str(job.get("action", ""))
+        title = str(job.get("title", self._lcd_action_title(job)))
+        self._lcd_busy = True
+        self._emit(
+            {
+                "type": "lcd_started",
+                "action": action,
+                "title": title,
+                "total": len(steps),
+                "demo": self.demo,
+            }
+        )
+        try:
+            if self.demo:
+                # Demonstrate the workflow without changing any hardware.
+                total = len(steps)
+                marks = sorted({1, total, max(1, total // 3), max(1, 2 * total // 3)})
+                for done in marks:
+                    if done <= total:
+                        self._emit(
+                            {
+                                "type": "lcd_progress",
+                                "action": action,
+                                "title": title,
+                                "done": done,
+                                "total": total,
+                            }
+                        )
+            else:
+                transport = getattr(device, "transport", None)
+                if transport is None:
+                    raise ViaError("This wired connection does not expose the LCD channel")
+                sender = LcdDevice(transport)
+                last_emit = [0.0]
+                total = len(steps)
+
+                def progress(done: int, count: int, _label: str) -> None:
+                    now = time.monotonic()
+                    if done in (1, count) or now - last_emit[0] >= 0.04:
+                        last_emit[0] = now
+                        self._emit(
+                            {
+                                "type": "lcd_progress",
+                                "action": action,
+                                "title": title,
+                                "done": done,
+                                "total": count,
+                            }
+                        )
+
+                sender.run(steps, progress)
+            self._emit(
+                {
+                    "type": "lcd_done",
+                    "action": action,
+                    "title": title,
+                    "demo": self.demo,
+                }
+            )
+        finally:
+            self._lcd_busy = False
 
     def _probe_receiver(self) -> tuple[bool, int | None]:
         try:

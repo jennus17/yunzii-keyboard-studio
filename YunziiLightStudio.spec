@@ -12,6 +12,7 @@ a = Analysis(
     datas=[
         (str(ROOT / "assets" / "icon.png"), "assets"),
         (str(ROOT / "assets" / "icon.ico"), "assets"),
+        (str(ROOT / "THIRD_PARTY_NOTICES.md"), "."),
     ],
     hiddenimports=[
         "hid",

@@ -1,0 +1,713 @@
+"""The LCD customization window for the B75 Pro Max.
+
+This window edits the actual keyboard display: it can switch LCD pages, sync
+the clock, upload a 160 x 96 picture and upload a GIF.  The preview here is
+local; a change only reaches the display when the user picks a Send action.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+import tkinter as tk
+import tkinter.filedialog as filedialog
+import tkinter.font as tkfont
+from typing import Any, Callable
+
+from PIL import Image, ImageTk
+
+from . import __version__, lcd_image
+from .art import rounded
+
+WIDTH, HEIGHT = 1040, 752
+
+BG = "#070B12"
+CARD = "#0D1725"
+CARD_EDGE = "#1D2D43"
+INPUT = "#091320"
+TEXT = "#F2F6FC"
+MUTED = "#9EAFCF"
+DIM = "#5F7189"
+ACCENT = "#FF9A57"
+ACCENT_TEXT = "#FFC08F"
+SUCCESS = "#67DDB0"
+DANGER = "#FF9299"
+SELECT_FILL = "#2A211B"
+SELECT_EDGE = "#A66738"
+
+SCREEN_X, SCREEN_Y, SCREEN_W, SCREEN_H = 76, 134, 432, 260
+
+
+class LcdDialog:
+    """A non-blocking LCD editor. All device work is delegated to the app."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        app: Any,
+        *,
+        on_close: Callable[[Any], None] | None = None,
+    ) -> None:
+        self.parent = parent
+        self.app = app
+        self._on_close = on_close
+        self._closed = False
+        self.hit_boxes: dict[str, tuple[float, float, float, float]] = {}
+        self._prepared: Any = None
+        self._source_path: Path | None = None
+        self._source_kind: str | None = None
+        self._fit = "fit"
+        self._rotation = 0
+        self._fps: int | None = None
+        self._message = ""
+        self._message_error = False
+        self._success_message = ""
+        self._job_error = ""
+        self._confirm_clear = False
+        self._frame_index = 0
+        self._anim_after_id: str | None = None
+        self._photo: ImageTk.PhotoImage | None = None
+        snapshot = self.app.lcd_job_snapshot()
+        if snapshot.get("state") == "done":
+            self._success_message = str(snapshot.get("message", ""))
+        elif snapshot.get("state") == "error":
+            self._job_error = str(snapshot.get("message", ""))
+
+        self.window = tk.Toplevel(parent)
+        self.window.withdraw()
+        self.window.title("Customize LCD — Yunzii Light Studio")
+        self.window.configure(bg=BG)
+        self.window.resizable(False, False)
+        self.window.transient(parent)
+        self.window.protocol("WM_DELETE_WINDOW", self.close)
+        self.window.bind("<Escape>", lambda _event: self.close())
+
+        self.font_title = tkfont.Font(self.window, family="Segoe UI", size=21, weight="bold")
+        self.font_h2 = tkfont.Font(self.window, family="Segoe UI", size=12, weight="bold")
+        self.font_label = tkfont.Font(self.window, family="Segoe UI", size=10, weight="bold")
+        self.font_body = tkfont.Font(self.window, family="Segoe UI", size=9)
+        self.font_small = tkfont.Font(self.window, family="Segoe UI", size=8)
+        self.font_overline = tkfont.Font(self.window, family="Segoe UI", size=8, weight="bold")
+        self.font_button = tkfont.Font(self.window, family="Segoe UI", size=10, weight="bold")
+        self.font_clock = tkfont.Font(self.window, family="Segoe UI", size=44, weight="bold")
+        self.font_lcd = tkfont.Font(self.window, family="Segoe UI", size=10, weight="bold")
+
+        self.canvas = tk.Canvas(
+            self.window, width=WIDTH, height=HEIGHT, bg=BG, highlightthickness=0, bd=0
+        )
+        self.canvas.pack(fill="both", expand=True)
+        self.canvas.bind("<Button-1>", self._on_click)
+        self.canvas.bind("<Motion>", self._on_motion)
+
+        self._center()
+        self._redraw()
+        self.window.deiconify()
+        self.window.lift()
+        self.canvas.focus_set()
+
+    # ----- public state helpers -------------------------------------------
+
+    @property
+    def prepared(self) -> Any:
+        return self._prepared
+
+    @property
+    def fit(self) -> str:
+        return self._fit
+
+    @property
+    def rotation(self) -> int:
+        return self._rotation
+
+    @property
+    def fps(self) -> int | None:
+        return self._fps
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def _center(self) -> None:
+        self.window.update_idletasks()
+        try:
+            px, py = self.parent.winfo_rootx(), self.parent.winfo_rooty()
+            pw, ph = self.parent.winfo_width(), self.parent.winfo_height()
+            x = px + max(0, (pw - WIDTH) // 2)
+            y = py + max(0, (ph - HEIGHT) // 2)
+        except tk.TclError:
+            x, y = 100, 100
+        self.window.geometry(f"{WIDTH}x{HEIGHT}+{max(0, x)}+{max(0, y)}")
+
+    # ----- source loading --------------------------------------------------
+
+    @staticmethod
+    def _shorten(text: str, limit: int) -> str:
+        return text if len(text) <= limit else text[: limit - 1] + "…"
+
+    def _clear_notices(self) -> None:
+        self._message = ""
+        self._message_error = False
+        self._success_message = ""
+        self._job_error = ""
+
+    def _set_message(self, text: str, *, error: bool) -> None:
+        self._message = text
+        self._message_error = error
+        self._success_message = ""
+        self._job_error = ""
+
+    def _source_error(self, verb: str, exc: Exception) -> None:
+        text = str(exc).strip() or exc.__class__.__name__
+        self._set_message(f"Couldn't load that {verb}: {text}", error=True)
+
+    def load_picture(self, path: str | Path) -> bool:
+        """Decode a local image and make it the next picture to send."""
+        try:
+            prepared = lcd_image.load_picture(path, fit=self._fit, rotation=self._rotation)
+        except Exception as exc:
+            self._source_error("picture", exc)
+            self._redraw()
+            return False
+        self._prepared = prepared
+        self._source_path = Path(path)
+        self._source_kind = "picture"
+        self._fps = None
+        self._frame_index = 0
+        self._confirm_clear = False
+        self._clear_notices()
+        self._redraw()
+        return True
+
+    def load_animation(self, path: str | Path) -> bool:
+        """Decode a local GIF and make it the next animation to send."""
+        try:
+            prepared = lcd_image.load_animation(path, fit=self._fit, rotation=self._rotation)
+        except Exception as exc:
+            self._source_error("GIF", exc)
+            self._redraw()
+            return False
+        self._prepared = prepared
+        self._source_path = Path(path)
+        self._source_kind = "gif"
+        self._fps = prepared.fps
+        self._frame_index = 0
+        self._confirm_clear = False
+        self._clear_notices()
+        self._redraw()
+        return True
+
+    def _reload_source(self) -> bool:
+        if self._source_path is None or self._source_kind is None:
+            return False
+        old_prepared, old_fps = self._prepared, self._fps
+        try:
+            if self._source_kind == "picture":
+                prepared = lcd_image.load_picture(
+                    self._source_path, fit=self._fit, rotation=self._rotation
+                )
+            else:
+                prepared = lcd_image.load_animation(
+                    self._source_path,
+                    fit=self._fit,
+                    rotation=self._rotation,
+                    fps=self._fps,
+                )
+        except Exception as exc:
+            self._prepared, self._fps = old_prepared, old_fps
+            self._source_error("animation" if self._source_kind == "gif" else "picture", exc)
+            self._redraw()
+            return False
+        self._prepared = prepared
+        if self._source_kind == "gif":
+            self._fps = prepared.fps
+            if self._frame_index >= len(prepared.frames):
+                self._frame_index = 0
+        self._clear_notices()
+        self._redraw()
+        return True
+
+    def _choose_picture(self) -> None:
+        path = filedialog.askopenfilename(
+            parent=self.window,
+            title="Choose a picture for the LCD",
+            filetypes=(
+                ("Pictures", "*.png *.jpg *.jpeg *.bmp *.webp *.tif *.tiff"),
+                ("All files", "*.*"),
+            ),
+        )
+        if path:
+            self.load_picture(path)
+
+    def _choose_gif(self) -> None:
+        path = filedialog.askopenfilename(
+            parent=self.window,
+            title="Choose a GIF for the LCD",
+            filetypes=(("Animated GIF", "*.gif"), ("All files", "*.*")),
+        )
+        if path:
+            self.load_animation(path)
+
+    # ----- actions ---------------------------------------------------------
+
+    def _send_selected(self) -> None:
+        self._confirm_clear = False
+        if self._prepared is None:
+            self._set_message("Choose a picture or GIF first.", error=True)
+        else:
+            try:
+                if self._source_kind == "picture":
+                    error = self.app.lcd_send_picture(self._prepared)
+                else:
+                    error = self.app.lcd_send_animation(self._prepared)
+            except Exception as exc:
+                error = str(exc).strip() or "The LCD job couldn't start."
+            if error:
+                self._set_message(str(error), error=True)
+            else:
+                self._message = ""
+                self._message_error = False
+                self._success_message = ""
+                self._job_error = ""
+                self._frame_index = 0
+        self._redraw()
+
+    def _change_page(self, page: str) -> None:
+        self._confirm_clear = False
+        error = self.app.lcd_show_page(page)
+        if error:
+            self._set_message(str(error), error=True)
+        else:
+            self._message = ""
+            self._message_error = False
+            self._success_message = ""
+            self._job_error = ""
+        self._redraw()
+
+    def _sync_clock(self) -> None:
+        self._confirm_clear = False
+        error = self.app.lcd_sync_clock()
+        if error:
+            self._set_message(str(error), error=True)
+        else:
+            self._message = ""
+            self._message_error = False
+            self._success_message = ""
+            self._job_error = ""
+        self._redraw()
+
+    def _clear_stored_picture(self) -> None:
+        if not self._confirm_clear:
+            self._confirm_clear = True
+            self._set_message("Click “Clear stored picture” again to remove it.", error=False)
+            self._redraw()
+            return
+        self._confirm_clear = False
+        error = self.app.lcd_clear_picture()
+        if error:
+            self._set_message(str(error), error=True)
+        else:
+            self._message = ""
+            self._message_error = False
+            self._success_message = ""
+            self._job_error = ""
+        self._redraw()
+
+    def _activate(self, action: str) -> None:
+        self.canvas.focus_set()
+        if action.startswith("page:"):
+            self._change_page(action.split(":", 1)[1])
+        elif action == "sync_clock":
+            self._sync_clock()
+        elif action == "clear_picture":
+            self._clear_stored_picture()
+        elif action == "choose_picture":
+            self._choose_picture()
+        elif action == "choose_gif":
+            self._choose_gif()
+        elif action == "send":
+            self._send_selected()
+        elif action == "done":
+            self.close()
+        elif action.startswith("fit:"):
+            self._confirm_clear = False
+            fit = action.split(":", 1)[1]
+            if fit != self._fit:
+                self._fit = fit
+                self._reload_source()
+        elif action.startswith("rotation:"):
+            self._confirm_clear = False
+            try:
+                rotation = int(action.split(":", 1)[1])
+            except ValueError:
+                return
+            if rotation != self._rotation:
+                self._rotation = rotation
+                self._reload_source()
+        elif action in ("fps_down", "fps_up"):
+            self._confirm_clear = False
+            if self._source_kind == "gif" and self._fps is not None:
+                self._fps = max(1, min(60, self._fps + (1 if action == "fps_up" else -1)))
+                self._reload_source()
+
+    # ----- app events ------------------------------------------------------
+
+    def on_lcd_event(self, event: dict[str, Any]) -> None:
+        """Refresh after the app's LCD worker reports progress or a result."""
+        if self._closed:
+            return
+        kind = str(event.get("type", ""))
+        snapshot = self.app.lcd_job_snapshot()
+        if kind == "lcd_started":
+            self._message = ""
+            self._message_error = False
+            self._success_message = ""
+            self._job_error = ""
+            self._confirm_clear = False
+        elif kind == "lcd_progress":
+            self._success_message = ""
+            self._job_error = ""
+        elif kind == "lcd_done":
+            self._success_message = str(snapshot.get("message", ""))
+            self._message = ""
+            self._message_error = False
+            self._job_error = ""
+            self._confirm_clear = False
+            if self._source_kind in ("picture", "gif"):
+                self._frame_index = 0
+        elif kind == "lcd_error":
+            self._job_error = str(snapshot.get("message", "") or "The LCD didn't answer.")
+            self._message = ""
+            self._message_error = False
+            self._success_message = ""
+        self._redraw()
+
+    # ----- drawing helpers -------------------------------------------------
+
+    def _box(self, action: str, box: tuple[float, float, float, float], enabled: bool) -> None:
+        if enabled:
+            self.hit_boxes[action] = box
+
+    @staticmethod
+    def _inside(x: float, y: float, box: tuple[float, float, float, float]) -> bool:
+        return box[0] <= x <= box[2] and box[1] <= y <= box[3]
+
+    def _on_motion(self, event: tk.Event) -> None:
+        hit = any(self._inside(event.x, event.y, box) for box in self.hit_boxes.values())
+        self.canvas.configure(cursor="hand2" if hit else "")
+
+    def _on_click(self, event: tk.Event) -> None:
+        for action, box in self.hit_boxes.items():
+            if self._inside(event.x, event.y, box):
+                self._activate(action)
+                return
+
+    def _small_button(
+        self,
+        c: tk.Canvas,
+        box: tuple[float, float, float, float],
+        label: str,
+        action: str,
+        *,
+        enabled: bool,
+        active: bool = False,
+        font: tkfont.Font | None = None,
+        danger: bool = False,
+    ) -> None:
+        x1, y1, x2, y2 = box
+        if not enabled:
+            fill, edge, fg = "#0C1623", "#1B2A3D", DIM
+        elif active:
+            fill, edge, fg = SELECT_FILL, SELECT_EDGE, ACCENT_TEXT
+        elif danger:
+            fill, edge, fg = "#24171D", "#75434A", "#FFC1C5"
+        else:
+            fill, edge, fg = INPUT, "#2C425E", MUTED
+        rounded(c, x1, y1, x2, y2, 9, fill=fill, outline=edge, width=1)
+        c.create_text((x1 + x2) / 2, (y1 + y2) / 2, text=label, fill=fg,
+                      font=font or self.font_small)
+        self._box(action, box, enabled)
+
+    def _draw_preview(self, c: tk.Canvas) -> None:
+        rounded(c, SCREEN_X - 10, SCREEN_Y - 8, SCREEN_X + SCREEN_W + 10,
+                SCREEN_Y + SCREEN_H + 8, 12, fill="#060B12", outline="#2D4867", width=1.5)
+        c.create_rectangle(SCREEN_X - 1, SCREEN_Y - 1, SCREEN_X + SCREEN_W + 1,
+                           SCREEN_Y + SCREEN_H + 1, outline="#5C7C9F", width=1)
+        self._photo = None
+        if self._prepared is None:
+            self._draw_home_screen(c)
+            return
+        try:
+            if self._source_kind == "gif":
+                frames = self._prepared.frames
+                frame = frames[self._frame_index % len(frames)]
+            else:
+                frame = self._prepared.image
+            resized = frame.convert("RGB").resize((SCREEN_W, SCREEN_H), Image.Resampling.NEAREST)
+            self._photo = ImageTk.PhotoImage(resized, master=self.window)
+            c.create_image(SCREEN_X, SCREEN_Y, anchor="nw", image=self._photo,
+                           tags=("lcd_photo",))
+        except Exception as exc:
+            self._prepared = None
+            self._set_message(f"Couldn't preview that file: {exc}", error=True)
+            self._draw_home_screen(c)
+
+    def _draw_home_screen(self, c: tk.Canvas) -> None:
+        """An explicit illustration of the keyboard's clock / status page."""
+        x1, y1, x2, y2 = SCREEN_X, SCREEN_Y, SCREEN_X + SCREEN_W, SCREEN_Y + SCREEN_H
+        c.create_rectangle(x1, y1, x2, y2, fill="#0B2028", outline="")
+        c.create_polygon(x1, y1, x2, y1, x2, y1 + 56, x1, y1 + 86,
+                         fill="#10333B", outline="")
+        c.create_oval(x1 + 248, y1 - 110, x2 + 90, y1 + 205, outline="#18454A", width=26)
+        c.create_text(x1 + 17, y1 + 14, anchor="nw", text="YUNZII", fill="#8AD9D4",
+                      font=self.font_lcd)
+        c.create_text(x2 - 17, y1 + 15, anchor="ne", text="BATTERY  87%", fill="#8FDCC3",
+                      font=self.font_small)
+        now = datetime.now()
+        c.create_text((x1 + x2) / 2, y1 + 112, text=now.strftime("%H:%M"), fill=TEXT,
+                      font=self.font_clock)
+        date_text = now.strftime("%a  ·  %d %b %Y").upper()
+        c.create_text((x1 + x2) / 2, y1 + 174, text=date_text, fill="#A9C8C8",
+                      font=self.font_label)
+        c.create_line(x1 + 30, y1 + 201, x2 - 30, y1 + 201, fill="#244850")
+        pills = (("CAPS", "#20494C", "#A4E3DA"), ("WIN", "#234353", "#B2DAEE"),
+                 ("USB-C", "#224739", "#A5E3C5"))
+        for index, (label, fill, fg) in enumerate(pills):
+            bx1 = x1 + 62 + index * 108
+            rounded(c, bx1, y1 + 213, bx1 + 92, y1 + 241, 8, fill=fill, outline="")
+            c.create_text(bx1 + 46, y1 + 227, text=label, fill=fg, font=self.font_small)
+
+    def _draw_status_text(self, snapshot: dict[str, Any], *, busy: bool) -> tuple[str, str]:
+        if busy:
+            return str(snapshot.get("message") or "Sending to the LCD…"), ACCENT
+        if self._message:
+            return self._message, DANGER if self._message_error else ACCENT
+        if self._job_error:
+            return self._job_error, DANGER
+        if self._success_message:
+            return self._success_message, SUCCESS
+        if not self.app._is_connected():
+            return "Connect the keyboard over USB-C to send changes to its LCD.", ACCENT
+        return "Ready. Choose a picture or GIF, then send it to the keyboard.", MUTED
+
+    def _redraw(self) -> None:
+        if self._closed:
+            return
+        c = self.canvas
+        c.delete("all")
+        self.hit_boxes.clear()
+        snapshot = self.app.lcd_job_snapshot()
+        busy = bool(self.app.lcd_busy or snapshot.get("state") == "busy")
+        can_control = bool(self.app._is_connected() and not busy)
+        page = self.app.lcd_current_page()
+        has_source = self._prepared is not None
+
+        # Header.
+        rounded(c, 29, 25, 34, 52, 2.5, fill=ACCENT)
+        c.create_text(47, 19, anchor="nw", text="Customize LCD", fill=TEXT, font=self.font_title)
+        c.create_text(48, 53, anchor="nw", fill=MUTED, font=self.font_body,
+                      text="Change the screen on your keyboard. Your saved lighting and keycaps stay untouched.")
+        rounded(c, 782, 27, 1016, 56, 14, fill="#101C2B", outline="#263A52", width=1)
+        c.create_text(899, 42, text="KEYBOARD LCD  ·  160 × 96 px", fill=ACCENT,
+                      font=self.font_overline)
+
+        # Preview card.
+        rounded(c, 24, 88, 560, 406, 16, fill=CARD, outline=CARD_EDGE, width=1)
+        c.create_text(42, 106, anchor="w", text="LCD PREVIEW", fill=MUTED, font=self.font_overline)
+        if self._prepared is None:
+            badge = "HOME  ·  ILLUSTRATION"
+        elif self._source_kind == "gif":
+            badge = f"GIF  ·  {len(self._prepared.frames)} FRAMES"
+        else:
+            badge = "PICTURE  ·  LOCAL PREVIEW"
+        c.create_text(542, 106, anchor="e", text=badge, fill=ACCENT, font=self.font_overline)
+        self._draw_preview(c)
+
+        # LCD screens card.
+        rounded(c, 576, 88, 1016, 234, 16, fill=CARD, outline=CARD_EDGE, width=1)
+        c.create_text(596, 106, anchor="w", text="LCD SCREENS", fill=MUTED, font=self.font_overline)
+        c.create_text(996, 106, anchor="e", fill=DIM, font=self.font_small,
+                      text="Show a screen on the keyboard")
+        page_specs = (("home", "Home"), ("picture", "Picture"), ("gif", "GIF"))
+        for index, (key, label) in enumerate(page_specs):
+            bx1 = 594 + index * 136
+            box = (bx1, 140, bx1 + 126, 188)
+            self._small_button(c, box, f"{label}  ✓" if page == key else label, f"page:{key}",
+                               enabled=can_control,
+                               active=page == key, font=self.font_label)
+
+        # Quick actions card.
+        rounded(c, 576, 248, 1016, 406, 16, fill=CARD, outline=CARD_EDGE, width=1)
+        c.create_text(596, 265, anchor="w", text="QUICK ACTIONS", fill=MUTED, font=self.font_overline)
+        self._small_button(c, (594, 286, 998, 330), "Sync clock to this PC", "sync_clock",
+                           enabled=can_control, font=self.font_label)
+        clear_label = "Click again to confirm removal" if self._confirm_clear else "Clear stored picture"
+        self._small_button(c, (594, 342, 998, 386), clear_label, "clear_picture",
+                           enabled=can_control, font=self.font_label, danger=True)
+
+        # Source and adjustment card.
+        rounded(c, 24, 420, 1016, 690, 16, fill=CARD, outline=CARD_EDGE, width=1)
+        c.create_text(42, 436, anchor="w", text="YOUR PICTURE OR GIF", fill=ACCENT,
+                      font=self.font_overline)
+        self._small_button(c, (42, 454, 246, 496), "Choose picture…", "choose_picture",
+                           enabled=not busy, active=self._source_kind == "picture",
+                           font=self.font_label)
+        self._small_button(c, (256, 454, 436, 496), "Choose GIF…", "choose_gif",
+                           enabled=not busy, active=self._source_kind == "gif",
+                           font=self.font_label)
+        if self._prepared is None:
+            title_text = "No file chosen yet"
+            detail_text = "Your file is prepared on this PC first. Nothing is sent until you press Send."
+        else:
+            title_text = self._shorten(str(self._prepared.title), 46)
+            source_w, source_h = self._prepared.source_size
+            if self._source_kind == "picture":
+                detail_text = f"{source_w} × {source_h} source  →  160 × 96 on the LCD  ·  ready to send"
+            else:
+                detail_text = (
+                    f"{source_w} × {source_h} source  ·  {len(self._prepared.frames)} frames  ·  "
+                    f"{self._prepared.duration_ms / 1000:.1f} s  ·  ready to send"
+                )
+        c.create_text(452, 468, anchor="w", text=title_text, fill=TEXT, font=self.font_label)
+        c.create_text(452, 486, anchor="w", text=self._shorten(detail_text, 74), fill=MUTED,
+                      font=self.font_small)
+
+        c.create_text(42, 520, anchor="w", text="FIT", fill=DIM, font=self.font_overline)
+        for index, (key, label) in enumerate((("fit", "Fit"), ("crop", "Fill"), ("stretch", "Stretch"))):
+            bx1 = 42 + index * 80
+            self._small_button(c, (bx1, 534, bx1 + 74, 576), label, f"fit:{key}",
+                               enabled=bool(has_source and not busy), active=self._fit == key)
+
+        c.create_text(302, 520, anchor="w", text="ROTATION", fill=DIM, font=self.font_overline)
+        for index, degrees in enumerate((0, 90, 180, 270)):
+            bx1 = 302 + index * 60
+            self._small_button(c, (bx1, 534, bx1 + 54, 576), f"{degrees}°", f"rotation:{degrees}",
+                               enabled=bool(has_source and not busy),
+                               active=self._rotation == degrees)
+
+        c.create_text(562, 520, anchor="w", text="GIF PLAYBACK FPS", fill=DIM,
+                      font=self.font_overline)
+        has_gif = bool(self._source_kind == "gif" and not busy)
+        self._small_button(c, (562, 534, 602, 576), "−", "fps_down", enabled=has_gif,
+                           font=self.font_label)
+        c.create_text(626, 555, text=str(self._fps) if has_gif and self._fps is not None else "—",
+                      fill=TEXT if has_gif else DIM, font=self.font_label)
+        self._small_button(c, (648, 534, 688, 576), "+", "fps_up", enabled=has_gif,
+                           font=self.font_label)
+
+        c.create_text(718, 546, anchor="w", fill=DIM, font=self.font_small,
+                      text="Fit keeps everything. Fill crops the edges.")
+        c.create_text(718, 563, anchor="w", fill=DIM, font=self.font_small,
+                      text="Stretch uses the whole frame without cropping.")
+
+        c.create_line(42, 586, 996, 586, fill="#1B2C42")
+        status_text, status_color = self._draw_status_text(snapshot, busy=busy)
+        c.create_text(42, 603, anchor="w", text=self._shorten(status_text, 110), fill=status_color,
+                      font=self.font_body)
+
+        if busy:
+            total = max(0, int(snapshot.get("total", 0)))
+            done = max(0, min(total, int(snapshot.get("done", 0))))
+            rounded(c, 42, 620, 762, 629, 4.5, fill="#1A2A3D", outline="", width=0)
+            if total and done:
+                rounded(c, 42, 620, 42 + max(10, int(720 * done / total)), 629, 4.5,
+                        fill=ACCENT, outline="", width=0)
+            c.create_text(762, 624, anchor="e", text=f"{done} / {total} steps", fill=MUTED,
+                          font=self.font_small)
+        else:
+            c.create_text(42, 630, anchor="w", fill=DIM, font=self.font_small,
+                          text="Nothing is sent while you adjust the preview. Press Send when you're happy with it.")
+
+        send_enabled = bool(has_source and can_control)
+        send_box = (804, 612, 996, 660)
+        rounded(c, *send_box, 11, fill=ACCENT if send_enabled else "#172536",
+                outline="" if send_enabled else "#263750", width=1)
+        c.create_text(900, 636, text="Send to LCD", fill="#1A120B" if send_enabled else DIM,
+                      font=self.font_label)
+        self._box("send", send_box, send_enabled)
+        c.create_text(900, 675, text="USB-C cable required for transfers.", fill=DIM,
+                      font=self.font_small)
+
+        # Footer.
+        if busy:
+            footer = "Transfer in progress — keep the USB-C cable connected."
+            footer_color = ACCENT
+        else:
+            footer = "LCD changes are saved on the keyboard. Your lighting profile is not modified."
+            footer_color = MUTED
+        c.create_text(30, 718, anchor="w", text=footer, fill=footer_color, font=self.font_small)
+        done_box = (896, 700, 1016, 740)
+        rounded(c, *done_box, 10, fill=ACCENT if not busy else "#344052", outline="")
+        c.create_text(956, 720, text="Done", fill="#1A120B" if not busy else DIM,
+                      font=self.font_button)
+        self._box("done", done_box, not busy)
+
+        self._schedule_animation(busy=busy)
+
+    # ----- local GIF preview ------------------------------------------------
+
+    def _schedule_animation(self, *, busy: bool) -> None:
+        if self._anim_after_id is not None:
+            try:
+                self.window.after_cancel(self._anim_after_id)
+            except tk.TclError:
+                pass
+            self._anim_after_id = None
+        if self._closed or busy or self._source_kind != "gif" or self._prepared is None:
+            return
+        frames = self._prepared.frames
+        if len(frames) <= 1:
+            return
+        delay = max(30, int(round(1000 / max(1, self._prepared.fps))))
+        self._anim_after_id = self.window.after(delay, self._advance_frame)
+
+    def _advance_frame(self) -> None:
+        self._anim_after_id = None
+        if self._closed or self.app.lcd_busy:
+            return
+        if self._source_kind != "gif" or self._prepared is None:
+            return
+        frames = self._prepared.frames
+        if len(frames) <= 1:
+            return
+        self._frame_index = (self._frame_index + 1) % len(frames)
+        try:
+            resized = frames[self._frame_index].convert("RGB").resize(
+                (SCREEN_W, SCREEN_H), Image.Resampling.NEAREST
+            )
+            self._photo = ImageTk.PhotoImage(resized, master=self.window)
+            self.canvas.itemconfigure("lcd_photo", image=self._photo)
+        except tk.TclError:
+            return
+        self._anim_after_id = self.window.after(
+            max(30, int(round(1000 / max(1, self._prepared.fps)))), self._advance_frame
+        )
+
+    # ----- lifecycle --------------------------------------------------------
+
+    def bring_to_front(self) -> None:
+        if self._closed:
+            return
+        self.window.deiconify()
+        self.window.lift()
+        self.window.focus_force()
+        self.canvas.focus_set()
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        if getattr(self.app, "lcd_busy", False):
+            self._set_message("An LCD transfer is still in progress. Please wait for it to finish.", error=True)
+            self._redraw()
+            return
+        self._closed = True
+        if self._anim_after_id is not None:
+            try:
+                self.window.after_cancel(self._anim_after_id)
+            except tk.TclError:
+                pass
+            self._anim_after_id = None
+        try:
+            self.window.destroy()
+        finally:
+            if self._on_close is not None:
+                self._on_close(self)

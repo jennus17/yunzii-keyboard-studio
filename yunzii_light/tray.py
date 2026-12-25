@@ -7,7 +7,7 @@ from typing import Callable
 
 from . import APP_NAME
 
-TRAY_COMMANDS = ("show", "editor", "settings", "quit")
+TRAY_COMMANDS = ("show", "lcd", "settings", "quit")
 
 
 class TrayIcon:
@@ -56,7 +56,7 @@ class TrayIcon:
 
         return Menu(
             MenuItem("Open Light Studio", action("show"), default=True),
-            MenuItem("Customize keycaps\u2026", action("editor")),
+            MenuItem("Customize LCD\u2026", action("lcd")),
             MenuItem("Settings\u2026", action("settings")),
             Menu.SEPARATOR,
             MenuItem("Quit Light Studio", action("quit")),

@@ -108,7 +108,20 @@ class LightStudioApp:
         self._startup_manager = startup_manager
         self._startup_error = ""
         self._settings_dialog: Any = None
-        self._display_editor: Any = None
+        self._lcd_dialog: Any = None
+        self._lcd_busy = False
+        self._lcd_page: str | None = None
+        self._lcd_pending_page: str | None = None
+        self._lcd_status: dict[str, Any] = {
+            "state": "idle",
+            "action": "",
+            "title": "",
+            "done": 0,
+            "total": 0,
+            "message": "",
+            "page": None,
+            "demo": self.demo,
+        }
         if self._startup_manager is not None:
             try:
                 self.settings.start_with_windows = bool(self._startup_manager.is_enabled())
@@ -257,7 +270,7 @@ class LightStudioApp:
                 pass
 
     def _close_dialogs(self) -> None:
-        for attr in ("_settings_dialog", "_display_editor"):
+        for attr in ("_settings_dialog", "_lcd_dialog"):
             dialog = getattr(self, attr)
             if dialog is not None:
                 try:
@@ -327,6 +340,13 @@ class LightStudioApp:
     def _request_exit(self) -> None:
         if self._closing:
             return
+        if self.lcd_busy:
+            messagebox.showinfo(
+                APP_NAME,
+                "An LCD transfer is still in progress. Wait for it to finish before closing.",
+                parent=self.root,
+            )
+            return
         if self.saving:
             messagebox.showinfo(APP_NAME, "Still saving your lighting settings. Try again in a moment.", parent=self.root)
             return
@@ -372,6 +392,7 @@ class LightStudioApp:
             return
         changed_status = False
         changed_saved = False
+        changed_lcd: list[dict[str, Any]] = []
         try:
             while True:
                 event = self.service.events.get_nowait()
@@ -382,6 +403,9 @@ class LightStudioApp:
                 elif kind == "saved":
                     self._handle_saved()
                     changed_saved = True
+                elif kind in ("lcd_started", "lcd_progress", "lcd_done", "lcd_error"):
+                    self._handle_lcd_event(event)
+                    changed_lcd.append(event)
         except queue.Empty:
             pass
         try:
@@ -400,6 +424,11 @@ class LightStudioApp:
             self._sync_animation()
         elif changed_saved:
             self._redraw_controls()
+        if changed_status and self._lcd_dialog is not None:
+            self._lcd_dialog.on_lcd_event({"type": "status"})
+        for lcd_event in changed_lcd:
+            if self._lcd_dialog is not None:
+                self._lcd_dialog.on_lcd_event(lcd_event)
         if self._closing:
             return
         self._poll_after_id = self.root.after(32, self._poll_events)
@@ -407,9 +436,9 @@ class LightStudioApp:
     def _handle_tray_command(self, command: str) -> None:
         if command == "show":
             self.show_window()
-        elif command == "editor":
+        elif command == "lcd":
             self.show_window()
-            self.open_display_editor()
+            self.open_lcd_dialog()
         elif command == "settings":
             self.show_window()
             self.open_settings()
@@ -582,7 +611,7 @@ class LightStudioApp:
             self._toast_after_id = None
         self._toast = None
 
-    # ---- preferences, preview keycap editor and system integration --------
+    # ---- preferences, LCD customization and system integration -----------
 
     @property
     def tray_ready(self) -> bool:
@@ -638,32 +667,8 @@ class LightStudioApp:
             self._redraw_preview()
         return None
 
-    def set_display_legend(self, index: int, text: object) -> str:
-        from .layout import KEYS
-
-        clean = self.settings.display.set_legend(index, text, KEYS[index][5])
-        self._persist_settings()
-        self._redraw_preview()
-        return clean
-
-    def set_display_color(self, index: int, color: object) -> str | None:
-        normalized = self.settings.display.set_color(index, color)
-        self._persist_settings()
-        self._redraw_preview()
-        return normalized
-
-    def clear_display_key(self, index: int) -> None:
-        self.settings.display.clear_key(index)
-        self._persist_settings()
-        self._redraw_preview()
-
-    def reset_display(self) -> None:
-        self.settings.display.clear()
-        self._persist_settings()
-        self._redraw_preview()
-
     def _dialog_closed(self, kind: str, dialog: Any) -> None:
-        attr = "_settings_dialog" if kind == "settings" else "_display_editor"
+        attr = "_settings_dialog" if kind == "settings" else "_lcd_dialog"
         if getattr(self, attr) is dialog:
             setattr(self, attr, None)
 
@@ -682,20 +687,160 @@ class LightStudioApp:
             self.root, self, on_close=lambda dialog: self._dialog_closed("settings", dialog)
         )
 
-    def open_display_editor(self) -> None:
+    def open_lcd_dialog(self) -> None:
         if self._closing:
             return
-        if self._display_editor is not None:
+        if self._lcd_dialog is not None:
             try:
-                self._display_editor.bring_to_front()
+                self._lcd_dialog.bring_to_front()
                 return
             except Exception:
-                self._display_editor = None
-        from .display_editor import DisplayEditor
+                self._lcd_dialog = None
+        from .lcd_ui import LcdDialog
 
-        self._display_editor = DisplayEditor(
-            self.root, self, on_close=lambda dialog: self._dialog_closed("editor", dialog)
+        self._lcd_dialog = LcdDialog(
+            self.root, self, on_close=lambda dialog: self._dialog_closed("lcd", dialog)
         )
+
+    # ---- LCD customization ------------------------------------------------
+
+    @property
+    def lcd_busy(self) -> bool:
+        return bool(self._lcd_busy or getattr(self.service, "lcd_busy", False))
+
+    def lcd_job_snapshot(self) -> dict[str, Any]:
+        return dict(self._lcd_status)
+
+    def lcd_current_page(self) -> str | None:
+        """The last page selected in this session; None means not yet known."""
+        return self._lcd_page
+
+    def _begin_lcd_job(
+        self, action: str, title: str, starter: Callable[[], None], page: str | None = None
+    ) -> str | None:
+        if self._closing:
+            return "The studio is closing."
+        if not self._is_connected():
+            return "Connect the keyboard with its USB-C cable to customize its LCD."
+        if self.lcd_busy:
+            return "An LCD transfer is already in progress. Let it finish first."
+        self._lcd_busy = True
+        self._lcd_pending_page = page
+        self._lcd_status = {
+            "state": "busy",
+            "action": action,
+            "title": title,
+            "done": 0,
+            "total": 0,
+            "message": f"Preparing {title}…",
+            "page": self._lcd_page,
+            "demo": self.demo,
+        }
+        try:
+            starter()
+        except Exception as exc:
+            message = str(exc).strip() or "The LCD job couldn't start."
+            self._lcd_busy = False
+            self._lcd_status.update(state="error", message=message)
+            return message
+        return None
+
+    def lcd_sync_clock(self) -> str | None:
+        return self._begin_lcd_job("clock", "clock sync", self.service.lcd_sync_clock)
+
+    def lcd_show_page(self, page: str) -> str | None:
+        if page not in ("home", "picture", "gif"):
+            return f"Unknown LCD page: {page!r}"
+        return self._begin_lcd_job("page", "screen change", lambda: self.service.lcd_set_page(page), page)
+
+    def lcd_send_picture(self, prepared: Any) -> str | None:
+        if getattr(prepared, "pixels", None) is None or len(prepared.pixels) != 30720:
+            return "That picture isn't ready for the LCD."
+        title = str(getattr(prepared, "title", "picture"))
+        return self._begin_lcd_job(
+            "upload_picture",
+            title,
+            lambda: self.service.lcd_upload_picture(prepared.pixels, title=title, replace=True),
+            "picture",
+        )
+
+    def lcd_send_animation(self, prepared: Any) -> str | None:
+        frames = getattr(prepared, "pixels", None)
+        fps = getattr(prepared, "fps", None)
+        if not frames or len(frames) > 160 or not isinstance(fps, int) or not 1 <= fps <= 60:
+            return "That animation isn't ready for the LCD."
+        title = str(getattr(prepared, "title", "GIF"))
+        return self._begin_lcd_job(
+            "upload_gif",
+            title,
+            lambda: self.service.lcd_upload_gif(frames, fps, title=title),
+            "gif",
+        )
+
+    def lcd_clear_picture(self) -> str | None:
+        return self._begin_lcd_job("delete_picture", "picture removal", self.service.lcd_clear_picture)
+
+    def _handle_lcd_event(self, event: dict[str, Any]) -> None:
+        kind = str(event.get("type", ""))
+        action = str(event.get("action", self._lcd_status.get("action", "")))
+        if kind == "lcd_started":
+            self._lcd_busy = True
+            self._lcd_status.update(
+                state="busy",
+                action=action,
+                title=str(event.get("title", self._lcd_status.get("title", "LCD job"))),
+                done=0,
+                total=int(event.get("total", 0)),
+                message=f"Sending {event.get('title', 'LCD job')}…",
+                demo=bool(event.get("demo", self.demo)),
+            )
+        elif kind == "lcd_progress":
+            done = int(event.get("done", 0))
+            total = max(0, int(event.get("total", 0)))
+            self._lcd_status.update(
+                state="busy", action=action, done=done, total=total,
+                message=f"Sending {self._lcd_status.get('title') or event.get('title', 'LCD job')}…",
+            )
+        elif kind == "lcd_done":
+            self._lcd_busy = False
+            page = self._lcd_page
+            if action == "page":
+                page = self._lcd_pending_page
+            elif action == "upload_picture":
+                page = "picture"
+            elif action == "upload_gif":
+                page = "gif"
+            elif action == "delete_picture":
+                page = None
+            self._lcd_page = page
+            self._lcd_pending_page = None
+            title = str(event.get("title", self._lcd_status.get("title", "")))
+            messages = {
+                "clock": "Clock synced with this computer.",
+                "page": {
+                    "home": "Home screen selected on the LCD.",
+                    "picture": "Picture screen selected on the LCD.",
+                    "gif": "GIF screen selected on the LCD.",
+                }.get(page, "LCD screen changed."),
+                "upload_picture": "Picture sent and selected on the LCD.",
+                "upload_gif": "Animation sent and selected on the LCD.",
+                "delete_picture": "Stored picture removed from the LCD.",
+            }
+            self._lcd_status.update(
+                state="done", action=action, title=title,
+                done=self._lcd_status.get("total", 0), total=self._lcd_status.get("total", 0),
+                message=messages.get(action, "LCD job finished."), page=page,
+                demo=bool(event.get("demo", self.demo)),
+            )
+        elif kind == "lcd_error":
+            self._lcd_busy = False
+            self._lcd_pending_page = None
+            self._lcd_status.update(
+                state="error", action=action,
+                title=str(event.get("title", self._lcd_status.get("title", ""))),
+                message=str(event.get("message", "The LCD didn't answer.")),
+                page=self._lcd_page,
+            )
 
     def _on_pattern(self, index: int) -> None:
         if not self._is_connected():
@@ -868,7 +1013,7 @@ class LightStudioApp:
             pass
         repaint_preview = action == "rescan" or old == "rescan"
         repaint_controls = self._is_control_hover(action) or self._is_control_hover(old)
-        repaint_header = action in ("edit_display", "settings") or old in ("edit_display", "settings")
+        repaint_header = action in ("lcd", "settings") or old in ("lcd", "settings")
         if repaint_header:
             self._redraw_header()
         if repaint_preview and not self._is_animating():
@@ -919,8 +1064,8 @@ class LightStudioApp:
             self._on_discard()
         elif action == "rescan":
             self._on_rescan()
-        elif action == "edit_display":
-            self.open_display_editor()
+        elif action == "lcd":
+            self.open_lcd_dialog()
         elif action == "settings":
             self.open_settings()
 
@@ -1014,7 +1159,7 @@ class LightStudioApp:
 
         self._hit_header = []
         button_x = bx + 106 + 14
-        for label, action in (("Customize keycaps", "edit_display"), ("Settings", "settings")):
+        for label, action in (("Customize LCD", "lcd"), ("Settings", "settings")):
             button_w = self._status_font.measure(label) + 26
             hovered = self._hover_action == action
             rounded(c, button_x, 35, button_x + button_w, 59, 8,
@@ -1217,8 +1362,8 @@ class LightStudioApp:
             if self.reason == "lost":
                 return "Connection lost — reconnecting automatically…", "#FFC28C"
             if self.receiver_present:
-                return "2.4G receiver online. Plug in USB-C to change colors and patterns.", TEXT_MUTED
-            return "Plug in via USB-C to control lighting. This window reconnects automatically.", TEXT_MUTED
+                return "2.4G receiver online. Plug in USB-C to control lighting and the LCD.", TEXT_MUTED
+            return "Plug in via USB-C to control lighting and the LCD. This window reconnects automatically.", TEXT_MUTED
         if active:
             if self.demo:
                 return "Simulation only — your keyboard is not being changed.", "#E7B98F"
@@ -1332,8 +1477,7 @@ class LightStudioApp:
         now = time.monotonic()
         t = max(0.0, now - self._anim_start) if self._is_animating() else 0.0
         draw_keyboard(c, KEY_LEFT, KEY_TOP, KEY_UNIT, self.state, t, lit=lit, tag=DYN_TAG, background=PANEL,
-                      display=self.settings.display, knob_percent=self._knob_percent(),
-                      knob_muted=self._knob_muted())
+                      knob_percent=self._knob_percent(), knob_muted=self._knob_muted())
         if not lit:
             self._draw_overlay()
 
@@ -1372,17 +1516,17 @@ class LightStudioApp:
                 return
             if self.receiver_present:
                 eyebrow = "ONE CABLE AWAY"
-                title = "Connect via USB-C to light it up"
+                title = "Connect via USB-C to customize"
                 if self.battery is not None:
                     body = (f"Your 2.4G receiver is online (battery {self.battery}%). Plug in a USB-C cable to "
-                            "change colors and patterns — 2.4G and Bluetooth are read-only.")
+                            "control lighting and the LCD — 2.4G and Bluetooth are read-only.")
                 else:
-                    body = ("Your 2.4G receiver is online. Plug in a USB-C cable to change colors and patterns — "
+                    body = ("Your 2.4G receiver is online. Plug in a USB-C cable to control lighting and the LCD — "
                             "2.4G and Bluetooth are read-only.")
             else:
                 eyebrow = "ONE CABLE AWAY"
-                title = "Connect via USB-C to light it up"
-                body = ("Colors and patterns are available over a wired USB-C connection. Plug in the cable and "
+                title = "Connect via USB-C to customize"
+                body = ("Lighting and LCD customization need a wired USB-C connection. Plug in the cable and "
                         "this window connects automatically — no pairing needed.")
             self._draw_overlay_card(cx, cy, eyebrow, title, body, ACCENT, button="Rescan now")
             return

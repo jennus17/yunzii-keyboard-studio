@@ -16,6 +16,8 @@ from yunzii_light.constants import (
     LightState,
 )
 from yunzii_light.service import DemoDevice, LightService
+from tests.test_lcd import LcdEchoTransport
+from yunzii_light import lcd_protocol as lcdp
 
 
 WIRED = {
@@ -421,6 +423,126 @@ class DisconnectedServiceTests(unittest.TestCase):
         self.assertEqual(status["reason"], "no_device")
         service.close()
         self.assertFalse(service.is_alive)
+
+
+class LcdServiceTests(unittest.TestCase):
+    def _wired_service(self, initial=None):
+        created = []
+        hid = FakeHid([WIRED])
+
+        def factory(_info, _timeout_ms):
+            device = FakeViaDevice(initial)
+            device.transport = LcdEchoTransport()
+            created.append(device)
+            return device
+
+        service = fast_service(hid_module=hid, factory=factory)
+        self.addCleanup(service.close)
+        service.start()
+        wait_for(service, lambda event: event.get("mode") == "connected")
+        return service, created
+
+    def test_page_and_clock_jobs_use_the_real_lcd_sender_in_background(self):
+        service, devices = self._wired_service()
+        transport = devices[0].transport
+        service.lcd_set_page("home")
+        seen = []
+        done = wait_for(
+            service,
+            lambda event: event.get("type") == "lcd_done" and event.get("action") == "page",
+            seen=seen,
+        )
+        self.assertEqual(done["title"], "screen change")
+        started = [e for e in seen if e.get("type") == "lcd_started"]
+        self.assertEqual(started[0]["total"], 2)
+        self.assertEqual(len(transport.writes), 2)
+        self.assertEqual(transport.writes[0], lcdp.tx_page("home")[0].frame)
+        progress = [e for e in seen if e.get("type") == "lcd_progress"]
+        self.assertEqual(progress[-1]["done"], progress[-1]["total"])
+        self.assertFalse(service.lcd_busy)
+
+        service.lcd_sync_clock()
+        wait_for(
+            service,
+            lambda event: event.get("type") == "lcd_done" and event.get("action") == "clock",
+        )
+        self.assertEqual(len(transport.writes), 8)
+        self.assertEqual(transport.writes[2][:4], bytes.fromhex("40 00 00 07"))
+        # The service still serves normal lighting requests after the LCD job.
+        service.set_field("brightness", 77)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and devices[0].state.brightness != 77:
+            time.sleep(0.01)
+        self.assertEqual(devices[0].state.brightness, 77)
+
+    def test_picture_upload_is_queued_and_reports_completion(self):
+        service, devices = self._wired_service()
+        pixels = bytes((i * 13) % 256 for i in range(lcdp.LCD_FRAME_BYTES))
+        self.assertEqual(len(pixels), 30720)
+        service.lcd_upload_picture(pixels, title="holiday.png")
+        seen = []
+        done = wait_for(
+            service,
+            lambda event: event.get("type") == "lcd_done" and event.get("action") == "upload_picture",
+            seen=seen,
+        )
+        self.assertEqual(done["title"], "holiday.png")
+        self.assertFalse(done["demo"])
+        started = [e for e in seen if e.get("type") == "lcd_started"]
+        self.assertEqual(len(started), 1)
+        self.assertEqual(started[0]["total"], 552)
+        progress = [e for e in seen if e.get("type") == "lcd_progress"]
+        self.assertGreaterEqual(len(progress), 2)
+        self.assertEqual(progress[0]["done"], 1)
+        self.assertEqual((progress[-1]["done"], progress[-1]["total"]), (552, 552))
+        transport = devices[0].transport
+        self.assertEqual(len(transport.writes), 552)
+        self.assertEqual(transport.writes[0], lcdp.tx_picture(pixels)[0].frame)
+        self.assertEqual(service._lcd_steps({"action": "upload_gif", "frames": (pixels,), "fps": 8})[-2:], lcdp.tx_page("gif"))
+        self.assertEqual(service._lcd_steps({"action": "delete_picture"}), lcdp.tx_clear_picture())
+        self.assertFalse(service.lcd_busy)
+
+    def test_demo_lcd_jobs_never_create_an_lcd_sender_and_finish(self):
+        service = LightService(demo=True, poll_interval=0.05)
+        self.addCleanup(service.close)
+        service.start()
+        wait_for(service, lambda event: event.get("mode") == "connected")
+        service.lcd_set_page("gif")
+        seen = []
+        done = wait_for(service, lambda event: event.get("type") == "lcd_done", seen=seen)
+        self.assertTrue(done["demo"])
+        self.assertEqual(done["action"], "page")
+        started = [e for e in seen if e.get("type") == "lcd_started"]
+        self.assertTrue(started[0]["demo"])
+        self.assertEqual(started[0]["total"], 2)
+        self.assertGreaterEqual(len([e for e in seen if e.get("type") == "lcd_progress"]), 1)
+        service.lcd_sync_clock()
+        wait_for(service, lambda event: event.get("action") == "clock")
+        self.assertFalse(service.lcd_busy)
+
+    def test_lcd_jobs_without_a_wired_endpoint_explain_what_to_do(self):
+        service = fast_service(hid_module=FakeHid([]))
+        self.addCleanup(service.close)
+        service.start()
+        wait_for(service, lambda event: event.get("mode") == "disconnected")
+        service.lcd_set_page("home")
+        error = wait_for(service, lambda event: event.get("type") == "lcd_error")
+        self.assertIn("USB-C", error["message"])
+        self.assertEqual(error["action"], "page")
+        self.assertEqual(error["title"], "screen change")
+        self.assertFalse(service.lcd_busy)
+
+    def test_public_lcd_input_validation(self):
+        service = LightService(demo=True)
+        self.addCleanup(service.close)
+        with self.assertRaises(KeyError):
+            service.lcd_set_page("firmware")
+        with self.assertRaises(ValueError):
+            service.lcd_upload_picture(b"tiny")
+        with self.assertRaises(ValueError):
+            service.lcd_upload_gif([bytes(lcdp.LCD_FRAME_BYTES)], 0)
+        with self.assertRaises(ValueError):
+            service.lcd_upload_gif([b"tiny"], 10)
 
 
 if __name__ == "__main__":

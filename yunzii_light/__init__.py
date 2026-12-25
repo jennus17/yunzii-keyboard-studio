@@ -1,4 +1,4 @@
 """Yunzii Light Studio — lighting control for the YUNZII B75 PRO MAX."""
 
-__version__ = "1.1.1"
+__version__ = "1.2.0"
 APP_NAME = "Yunzii Light Studio"

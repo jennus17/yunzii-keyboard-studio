@@ -215,6 +215,40 @@ class HidTransport:
             if time.monotonic() >= deadline:
                 raise TransportTimeout("Only unrelated HID reports arrived")
 
+    def write_report(self, report: bytes) -> None:
+        """Write one unnumbered raw-HID report, padded to the 64-byte endpoint.
+
+        This low-level method is shared with the LCD command language, whose
+        packets are 63 bytes rather than VIA-shaped 64-byte requests.
+        """
+        if self._closed:
+            raise TransportDisconnected("The HID handle is closed")
+        report_bytes = bytes(report)
+        if len(report_bytes) > REPORT_SIZE:
+            raise ValueError("A raw-HID report is at most 64 bytes")
+        report_bytes = report_bytes.ljust(REPORT_SIZE, b"\x00")
+        try:
+            self._device.write(b"\x00" + report_bytes)
+        except Exception as exc:
+            raise TransportDisconnected(f"Writing to the keyboard failed: {exc}") from exc
+
+    def read_report(self, timeout_ms: int = 100) -> bytes:
+        """Read one raw report, returning b'' on timeout; strip a zero report ID."""
+        if self._closed:
+            raise TransportDisconnected("The HID handle is closed")
+        # A zero timeout means "wait forever" in hidapi. Keep every wait finite.
+        wait_ms = max(1, int(timeout_ms))
+        try:
+            reply = self._device.read(REPORT_SIZE, wait_ms)
+        except Exception as exc:
+            raise TransportDisconnected(f"Reading from the keyboard failed: {exc}") from exc
+        if not reply:
+            return b""
+        reply_bytes = bytes(reply)
+        if len(reply_bytes) > REPORT_SIZE and reply_bytes[0] == 0:
+            reply_bytes = reply_bytes[1:]
+        return reply_bytes
+
     def close(self) -> None:
         if self._closed:
             return
