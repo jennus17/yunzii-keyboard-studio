@@ -15,6 +15,7 @@ from .colorutil import hsv_to_rgb, mix_rgb
 from .constants import PATTERNS, PERKEY_EFFECT, LightState
 from .indicator_status import IndicatorState
 from .layout import KEYS
+from .perkey import KEY_PAD_TOP, KEY_PAD_X, key_box
 
 DYN_TAG = "preview_dyn"
 
@@ -306,15 +307,13 @@ def draw_keyboard(
 ) -> None:
     """Draw the complete keyboard into *canvas*, tagged for easy replacement."""
 
-    pad_x, pad_top, pad_bottom = 15.0, 11.0, 19.0
+    pad_x, pad_top, pad_bottom = KEY_PAD_X, KEY_PAD_TOP, 19.0
     grid_x = left + pad_x
     grid_y = top + pad_top
     case_w = 16.5 * unit + pad_x * 2
     case_h = 6.5 * unit + pad_top + pad_bottom
     right = left + case_w
     bottom = top + case_h
-    inset = 3.0
-
     colors: list[tuple[tuple[int, int, int], float]] = []
     avg_r = avg_g = avg_b = 0.0
     active = 0
@@ -354,10 +353,7 @@ def draw_keyboard(
         for (rgb, _level), (_matrix, x, y, w, h, _label) in zip(colors, KEYS):
             if max(rgb) <= 0:
                 continue
-            x1 = grid_x + x * unit + inset
-            y1 = grid_y + y * unit + inset
-            x2 = x1 + w * unit - inset * 2
-            y2 = y1 + h * unit - inset * 2
+            x1, y1, x2, y2 = key_box(index, left=left, top=top, unit=unit)
             rounded(canvas, x1 - 6, y1 - 5, x2 + 6, y2 + 7, 10,
                     fill=blend(background, rgb_hex(rgb), 0.19), tag=tag)
             rounded(canvas, x1 - 2.5, y1 - 1.5, x2 + 2.5, y2 + 3.5, 8,
@@ -366,10 +362,7 @@ def draw_keyboard(
     # Keycaps and legends.
     arrow_glyphs = {"↑", "↓", "←", "→"}
     for index, ((rgb, level), (_matrix, x, y, w, h, label)) in enumerate(zip(colors, KEYS)):
-        x1 = grid_x + x * unit + inset
-        y1 = grid_y + y * unit + inset
-        x2 = x1 + w * unit - inset * 2
-        y2 = y1 + h * unit - inset * 2
+        x1, y1, x2, y2 = key_box(index, left=left, top=top, unit=unit)
         is_lit = lit and max(rgb) > 0
         if is_lit:
             rgb_hex_value = rgb_hex(rgb)

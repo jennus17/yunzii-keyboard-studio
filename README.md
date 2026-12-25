@@ -7,19 +7,34 @@ GIF, switch its screen, sync its clock, and clear a stored picture or GIF. It
 can also read and customize the keyboard's real **Windows and macOS Fn
 shortcuts**.
 
-**New in 1.7:** the **Per-key colors** editor now has a **Paint** brush for
-clicking or dragging across keys, **Fill all keys** for applying the current
-brush in one click, and **12 quick palettes** — the original Aurora, Sunset,
-Lagoon, and Rainbow plus Ember, Sakura, Ocean, Neon, Candy, Forest, Twilight,
-and Frost. Draft, discard, and saved-readback behavior is unchanged.
+**New in 1.8:**
+
+- Your **saved per-key mix** now has its own **Saved per-key mix** entry (20)
+  in the Pattern Library on hybrid firmware. Click it to switch the keyboard
+  straight back to the colors stored on the board.
+- Painting follows the **actual visible keycap** under the pointer, including
+  its rounded corners. Gaps and the outer margin no longer select a neighbour,
+  and fast drags fill in every key crossed between mouse events.
+- A cable alone is not enough if the keyboard is still using its 2.4G receiver.
+  Keyboard Studio now detects that state and says **Wired mode needed** with
+  instructions to switch the keyboard to USB/wired mode. It reconnects
+  automatically when you do.
+- The [firmware guide](firmware/yunzii-b75-pro-max-hybrid-v1.0.0/README.md) was
+  rewritten as a start-to-finish flashing walkthrough with hardware status,
+  checksum verification, recovery notes, and current screenshots.
+
+Version 1.7 introduced the **Paint** brush for clicking or dragging across
+keys, **Fill all keys**, and **12 quick palettes** — Aurora, Sunset, Lagoon,
+Rainbow, Ember, Sakura, Ocean, Neon, Candy, Forest, Twilight, and Frost.
 
 The **Per-key colors** editor was introduced in 1.6. It paints each key
 separately on a live keyboard canvas with hex, palette colors, gradient
 presets, and save/read-back. Per-key lighting is not available in the stock
 firmware, so the window is read-only on an unmodified keyboard. The optional,
-unofficial **hybrid firmware candidate** adds this capability. It has been
-flashed and confirmed working on a physical B75 PRO MAX, including saving and
-reconnecting. See [Per-key colors](#per-key-colors-optional-hybrid-firmware)
+unofficial **hybrid firmware** adds this capability. It has been flashed and
+per-key painting was confirmed working on a physical B75 PRO MAX. Saving and
+restoring across a power cycle still need confirmation on your own board.
+See [Per-key colors](#per-key-colors-optional-hybrid-firmware)
 and the [firmware notes](firmware/yunzii-b75-pro-max-hybrid-v1.0.0/README.md)
 before flashing. All the stock lighting, LCD, shortcut, tray, startup, and
 volume features keep working without flashing anything.
@@ -40,20 +55,34 @@ simulated LCD and per-key lighting. Nothing on real hardware changes.*
 
 ## First, the important connection bit
 
-**Changing the lighting or the keyboard LCD requires a USB-C cable to the
-PC.** The stock firmware does not expose these controls through the 2.4 GHz
-dongle or Bluetooth. With only the dongle connected, Keyboard Studio detects the
-receiver, shows its battery reading when available, and explains that the
-keyboard needs USB-C. It never sends vendor commands to make a wireless
+**Changing the lighting or the keyboard LCD requires a USB-C data cable to the
+PC *and* the keyboard set to USB/wired mode.** A cable plugged in while the
+keyboard is still connected over 2.4G (or Bluetooth) does not expose its wired
+control interface: the board keeps using its wireless connection. The stock
+firmware does not accept these controls through the 2.4 GHz dongle or
+Bluetooth.
+
+If a cable is attached while the 2.4G receiver is still active, Keyboard
+Studio now shows **Wired mode needed** instead of blaming a broken lighting
+interface. Switch the keyboard to USB/wired mode using its mode switch or
+shortcut, then press **Try again** if needed. Once the keyboard is in wired
+mode, Keyboard Studio connects automatically.
+
+![Keyboard Studio explaining that the cable is connected but the keyboard is still in 2.4G mode](docs/wired-mode-needed.png)
+
+With only the dongle connected, Keyboard Studio detects the receiver, shows its
+battery reading when available, and explains that the keyboard needs both the
+cable and wired mode. It never sends vendor commands to make a wireless
 lighting or LCD mode work.
 
 ![Keyboard Studio detecting the 2.4G receiver and asking for a USB-C connection](docs/usb-required.png)
 
-Plug the keyboard in over USB-C, close any other VIA/QMK configurator or
-Yunzii web tool that may be using the keyboard's raw HID interface, then start
-(or press **F5** in) Keyboard Studio. No drivers, firmware flash, or administrator
-rights are needed for the stock lighting, LCD, and shortcut features. Flashing
-the optional hybrid firmware is only required for per-key colors.
+Plug the keyboard in over USB-C and set it to USB/wired mode, close any other
+VIA/QMK configurator or Yunzii web tool that may be using the keyboard's raw
+HID interface, then start (or press **F5** in) Keyboard Studio. No drivers,
+firmware flash, or administrator rights are needed for the stock lighting, LCD,
+and shortcut features. Flashing the optional hybrid firmware is only required
+for per-key colors.
 
 ## Quick start
 
@@ -119,17 +148,23 @@ keyboard's 85 addressable LEDs (Enter and left Shift each use two LEDs).
 
 ![Per-key Paint mode with three brush colors painted across the keyboard canvas](docs/per-key-paint.png)
 
+![Saved per-key mix selected in the main Pattern Library](docs/pattern-library-saved-mix.png)
+
 **Stock firmware does not expose per-key color memory.** On a stock keyboard
 the window opens with a `STOCK FIRMWARE · READ ONLY` notice and cannot save
 anything. It never pretends to paint keys that the firmware cannot address.
 The optional hybrid firmware build is in
 [`firmware/yunzii-b75-pro-max-hybrid-v1.0.0`](firmware/yunzii-b75-pro-max-hybrid-v1.0.0).
 It compiles cleanly and has unit/protocol coverage. Bring-up on one physical
-keyboard confirmed the USB connection, VIA `0x0009`, the hybrid capability
-probe, readback of the 85-LED buffer, and saving a per-key mix that survives a
-reconnect. Flashing is optional, third-party, and at your own risk. If you
-install it, the window identifies it with a green `HYBRID FIRMWARE · 85 LEDS`
-badge.
+B75 PRO MAX confirmed the USB connection, VIA `0x0009`, the hybrid capability
+probe, readback of the 85-LED buffer, and real per-key output. Saving and
+restoring across a power cycle have unit coverage but still need confirmation
+on your board. Flashing is optional, third-party, and at your own risk; read
+the [step-by-step flashing guide and recovery notes](firmware/yunzii-b75-pro-max-hybrid-v1.0.0/README.md#flash-it-step-by-step)
+first. If you install it, the window identifies it with a green
+`HYBRID FIRMWARE · 85 LEDS` badge.
+
+![Illustrated three-step firmware guide: enter STM32 DFU, flash the .bin in QMK Toolbox, verify the green hybrid badge](docs/firmware-guide.png)
 
 With a detected hybrid keyboard:
 
@@ -140,6 +175,10 @@ With a detected hybrid keyboard:
    preview immediately. A hex color includes its brightness; `#000000` is off.
 3. Switch **Tool** to **Paint** to color directly on the keyboard canvas.
    Click a key for a single dab, or hold and drag across keys for a stroke.
+   The hit area follows the visible keycap, not its invisible layout cell:
+   the margin, gaps, and rounded-off corners do not paint another key. Quick
+   drags are interpolated, so a stroke does not skip keys between two mouse
+   samples.
    In Paint mode, a palette color or hex entry sets the **brush** without
    changing the draft. **Fill all keys** applies the current brush to all 81
    keys at once. Use Clear this key to turn the brush off and erase, or use
@@ -150,21 +189,30 @@ With a detected hybrid keyboard:
    the draft. These actions do not save by themselves.
 5. **Save to keyboard** sends the 85 LED colors in ten chunks, switches the
    keyboard to the custom Direct effect, reads the mix back, and commits it to
-   the keyboard's per-key EEPROM. The footer confirms when it is in sync.
+   the keyboard's per-key EEPROM. The footer confirms when it is in sync. Treat
+   the first saved mix as a test: power-cycle once and confirm it comes back
+   before relying on it.
    **Discard edits** returns to the last loaded or saved mix. **Done** just
    closes the window; edits you did not save are discarded.
 6. The mix is stored on the keyboard, not on this PC. Use **Save** before
    unplugging if you want to keep a new draft. Opening the window again reads
-   the saved colors back. Selecting an ordinary pattern in the main window
-   leaves the mix stored, so you can return to **Per-key colors** to recall it.
+   the saved colors back. Once a mix is stored on a hybrid keyboard, the main
+   window's **Pattern Library** also shows a **20 · Saved per-key mix** entry
+   with a six-dot color preview. Click it to switch the board back to the mix
+   from its stored colors; it is a shortcut to the same saved direct effect,
+   not a second copy. Selecting an ordinary pattern leaves the mix stored.
+   The entry is hidden on stock firmware and while the saved colors cannot be
+   read.
 
 While the custom effect is active, the main window labels it
-**PER-KEY · CUSTOM** and its shared brightness, speed, palette, and hex
+**PER-KEY · SAVED MIX** and its shared brightness, speed, palette, and hex
 controls are inactive: each key's color and brightness live in the per-key
-editor instead. Pick any of the 20 ordinary patterns to leave the custom look.
+editor instead. Pick any of the 20 ordinary patterns to leave the custom look;
+the saved mix stays available in the library so you can come back to it.
 Editing is a draft until you save; **Done** asks before closing with unsaved
 edits, and **Discard edits** returns to the last loaded or saved mix without
-changing the keyboard. Saving needs USB-C; the 2.4G dongle stays read-only.
+changing the keyboard. Saving needs USB-C **and wired mode**; a cable attached
+while the 2.4G receiver is active is not enough. The dongle stays read-only.
 The preview is an illustration: LED diffusion on the real board can make it
 look different.
 
@@ -377,7 +425,10 @@ On the development machine:
   than changing this keyboard's bindings.
 - When only the **2.4G receiver** (`056D:C077`) is attached, Keyboard Studio
   enumerates it, shows its read-only battery status, and clearly directs you to
-  USB-C. 2.4G and Bluetooth lighting/LCD commands are out of scope.
+  USB-C and wired mode. 2.4G and Bluetooth lighting/LCD commands are out of
+  scope. The v1.8 **Wired mode needed** branch for a cable attached while 2.4G
+  is active is covered by simulated HID, service, and Tk UI tests; it has not
+  been re-tested physically across every keyboard mode-switch method.
 - The **LCD customizer, settings persistence, tray/menu lifecycle, Windows
   startup registration, volume adapter, and packaged image preparation** are
   covered by the automated test suite. Windows startup is tested with a real
@@ -390,29 +441,38 @@ On the development machine:
   firmware **compiles** and was checked statically, then flashed to a physical
   B75 PRO MAX. The app detected VIA `0x0009` and the hybrid's 85-LED readback
   through the packaged build. After the missing packaged HID backend was
-  fixed in 1.6.1, painting, saving, and readback after reconnecting were
-  confirmed working on that physical keyboard. Version 1.7 adds paint/drag
+  fixed in 1.6.1, per-key painting was reported working on that physical
+  keyboard. Saving and restoring a mix after a power cycle have automated
+  coverage but still need confirmation on hardware. Version 1.7 added paint/drag
   strokes, fill-all, and eight more presets with unit and Tk UI coverage; the
-  new gestures are also smoke-tested in the packaged executable's demo mode.
+  new gestures were also smoke-tested in the packaged executable's demo mode.
   The stock firmware verification from earlier releases above remains the
   original hardware-tested path.
-- The single-file v1.7.0 executable (`YunziiKeyboardStudio.exe`) is built with
+- Version 1.8 adds the saved per-key mix to the main Pattern Library only when
+  a connected hybrid keyboard exposes its stored colors. Regression tests cover
+  selecting and saving that entry, hiding it on stock firmware, exact rounded
+  keycap hit-testing, gap rejection, fast-drag interpolation, and the wired-mode
+  diagnostic. The packaged executable's demo mode was also exercised with real
+  mouse press, drag, palette, fill, and save events. The hybrid image itself
+  did not change in 1.8: **do not reflash a keyboard already running hybrid
+  v1.0.0**. Hardware bring-up and persistence checks were performed there.
+- The single-file v1.8.0 executable (`YunziiKeyboardStudio.exe`) is built with
   PyInstaller and smoke-tested. Version 1.6.1 fixed the v1.6.0 executable's
   missing Windows HID backend. The build now verifies that the real `hidapi`
-  module imports before packaging. Version 1.5 renamed the window title and UI copy
-  to **Yunzii Keyboard Studio** and added live status lights to the keyboard
-  preview. Version 1.5.1 fixed the CAPS indicator staying lit by polling
-  Windows' persistent Caps Lock toggle state. Existing settings and startup
-  entries still use the `YunziiLightStudio` internal name so they carry over. Version 1.4.1 renamed
-  the project repository and executable. Version 1.4 added GIF cancellation,
-  the real Clear stored GIF command,
-  screen-specific quick actions, and the Fast/Full GIF upload sizes. Version
-  1.3 added the real Fn shortcut editor and preview page behavior from 1.2.1,
-  along with the LCD customization from 1.2 and the tray, startup, and volume
-  features added in 1.1.
+  module imports before packaging. Version 1.5 renamed the window title and UI
+  copy to **Yunzii Keyboard Studio** and added live status lights to the
+  keyboard preview. Version 1.5.1 fixed the CAPS indicator staying lit by
+  polling Windows' persistent Caps Lock toggle state. Existing settings and
+  startup entries still use the `YunziiLightStudio` internal name so they carry
+  over. Version 1.4.1 renamed the project repository and executable. Version
+  1.4 added GIF cancellation, the real Clear stored GIF command, screen-specific
+  quick actions, and the Fast/Full GIF upload sizes. Version 1.3 added the real
+  Fn shortcut editor and preview page behavior from 1.2.1, along with the LCD
+  customization from 1.2 and the tray, startup, and volume features added in
+  1.1.
 
 The supported design is the B75 PRO MAX on stock firmware, plus the supplied
-optional hybrid per-key firmware candidate. Other firmware variants, other
+optional unofficial hybrid per-key firmware. Other firmware variants, other
 YUNZII models, vendor cloud features, and Bluetooth/2.4G lighting or LCD
 transfers are out of scope. **The app itself never flashes keyboard firmware**;
 the optional image must be applied separately with QMK Toolbox (see the
@@ -428,10 +488,11 @@ preview reports volume as unavailable.
 
 | What you see | What to try |
 | --- | --- |
-| “Connect via USB-C to customize” while the dongle is attached | This is expected: the wireless receiver cannot change lighting or the LCD. Plug a USB-C **data** cable into the PC and keyboard. |
-| “Looking for a compatible wired keyboard…” with a cable attached | Try another USB port/cable, make sure the keyboard is in wired mode, close other VIA/QMK or Yunzii web tools, and press **F5**. |
-| “Found a lighting interface, but it did not answer” | Another program may hold the raw HID channel; close it, disconnect/reconnect, press **F5**. Alternatively the keyboard's firmware may not match stock VIA. |
-| “HID support isn’t installed” | Use the latest packaged app (v1.6.1 or newer). If running from source, use a clean virtual environment and run `python -m pip install -r requirements.txt`; don’t install the unrelated legacy `hid` package alongside `hidapi`. |
+| “Connect via USB-C to customize” while the dongle is attached | This is expected: the wireless receiver cannot change lighting or the LCD. Plug in a USB-C **data** cable and switch the keyboard to **USB/wired mode**, not 2.4G or Bluetooth. |
+| **“WIRED MODE NEEDED”** while a cable is attached | The keyboard is still using its 2.4G connection; the cable alone has not switched it. Use its physical mode switch or the documented Fn/mode shortcut to select USB/wired mode. Keep the cable attached and press **Try again** if it does not connect automatically. |
+| “Looking for a compatible wired keyboard…” with a cable attached | Try another USB port/cable, make sure the keyboard is in USB/wired mode, close other VIA/QMK or Yunzii web tools, and press **F5**. |
+| “Found a lighting interface, but it did not answer” | Another program may hold the raw HID channel; close it, disconnect/reconnect, press **F5**. If the 2.4G receiver is also online, first switch the keyboard from 2.4G to wired mode as above. Alternatively the keyboard's firmware may not match this app's supported variants. |
+| “HID support isn’t installed” | Use the latest packaged app (v1.6.1 or newer; v1.8.0 recommended). If running from source, use a clean virtual environment and run `python -m pip install -r requirements.txt`; don’t install the unrelated legacy `hid` package alongside `hidapi`. |
 | Pattern changed but colors look the same | Select a color-aware mode such as **Solid color** or **Breathing**, raise **Brightness**, and try a saturated color. Some effects ignore hue. |
 | Saved look did not survive a power cycle | Press **Save to keyboard** while connected and wait for the saved confirmation. Plain live changes are not persistent. |
 | Send to LCD does nothing or reports a connection problem | Confirm the status pill says **Connected · wired USB**, keep the cable connected, close other keyboard tools, and try again. LCD transfers are unavailable on the 2.4G receiver. |
@@ -446,7 +507,8 @@ preview reports volume as unavailable.
 | A shortcut change was rejected or did not stick | Close other VIA/QMK tools, reconnect the USB-C cable, and refresh. Keyboard Studio reads the value back and restores what it changed if verification fails. Restore stock only resets the two Fn layers, not the rest of your keyboard. |
 | Per-key colors shows `STOCK FIRMWARE · READ ONLY` | Stock firmware cannot store a color per LED. Use the stock patterns without flashing, or read the [hybrid firmware instructions](firmware/yunzii-b75-pro-max-hybrid-v1.0.0/README.md) first. The app never flashes it for you. |
 | Per-key colors is read-only after flashing the hybrid image | Confirm the image actually flashed, reconnect USB-C, close other VIA/Vial tools, and press **F5**. The readback probe must return 85 colors and the green `HYBRID FIRMWARE · 85 LEDS` badge must appear. A community-modified firmware is unsupported hardware for this app; see its README for recovery. |
-| A per-key save failed or the mix changed after a power cycle | The hybrid is experimental and persistence is not hardware-verified. Keep USB-C attached during Save, wait for the read-back and saved confirmation, reconnect, and reopen the window to read the stored colors. Do not rely on a mix for an important event without testing a power cycle first. |
+| A per-key save failed or the mix changed after a power cycle | The hybrid is unofficial and tested on one board, so back up anything critical. Keep USB-C attached in wired mode during Save, wait for the read-back and saved confirmation, reconnect, and reopen the window to read the stored colors. Do not rely on a mix for an important event without first confirming it survives a power cycle on your keyboard. |
+| The saved mix is missing from the Pattern Library | It appears only while Keyboard Studio is connected over wired USB to the hybrid firmware and can read the 85 stored colors. A stock keyboard keeps the original 20-entry library. Reopen **Per-key colors** on the hybrid board to check that it loads and the green badge is visible. |
 | I edited per-key colors and the main sliders are disabled | That is the active custom effect. Use the per-key window to edit its colors, or choose an ordinary pattern to restore the shared color/brightness/speed controls. |
 | No tray icon after closing the window | Check the hidden-icons overflow in the notification area. If the tray could not start, the app closes normally instead of living hidden. Use **Open Keyboard Studio** from the tray menu, or launch with `--minimized` only once the tray is working. |
 | The knob rests or says “WINDOWS VOLUME · unavailable” | Windows did not provide a default audio output reading. Check the output device/audio service. The app still controls the keyboard normally. |
@@ -456,7 +518,7 @@ preview reports volume as unavailable.
 
 ```powershell
 python -m pip install -r requirements-dev.txt
-python -m unittest discover -s tests -t . -v    # 179 tests
+python -m unittest discover -s tests -t . -v    # 187 tests
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
 
@@ -470,8 +532,8 @@ fallbacks are non-fatal.
 | Path | Purpose |
 | --- | --- |
 | `yunzii_light/protocol.py` | HID transport, stock VIA RGB Matrix commands, VialRGB Direct framing/detection, raw report access, optional receiver battery query |
-| `yunzii_light/perkey.py` | 85-LED physical mapping, validation, paint/fill helpers, and the 12 gradient presets |
-| `yunzii_light/perkey_ui.py` | **Per-key colors** editor: Select/Paint tools, drag painting, fill-all, hex/brush, 12 presets, read-back/save/discard states |
+| `yunzii_light/perkey.py` | 85-LED physical mapping, validation, exact rounded-keycap hit testing, paint/fill helpers, and the 12 gradient presets |
+| `yunzii_light/perkey_ui.py` | **Per-key colors** editor: Select/Paint tools, point-accurate drag painting, fill-all, hex/brush, 12 presets, read-back/save/discard states |
 | `yunzii_light/lcd_protocol.py` | Validated 160 × 96 LCD packet builders for clock, page, picture, GIF, and delete |
 | `yunzii_light/lcd_device.py` | Echo-checked LCD transport with bounded retries and settling delays |
 | `yunzii_light/lcd_image.py` | Still/GIF loading, fit modes, rotation, sampling, and RGB565 conversion |
@@ -492,7 +554,7 @@ fallbacks are non-fatal.
 | `yunzii_light/volume.py` | Read-only Windows default playback master volume adapter |
 | `tests/` | Protocol, per-key/LCD, image, color, service, settings, desktop integration, and UI tests |
 | `scripts/build.ps1`, `YunziiKeyboardStudio.spec` | Reproducible PyInstaller build |
-| `firmware/yunzii-b75-pro-max-hybrid-v1.0.0/` | Optional, experimental hybrid per-key firmware candidate: image, HEX, patch, source snapshot, GPL licence, build/flash notes, checksums |
+| `firmware/yunzii-b75-pro-max-hybrid-v1.0.0/` | Optional, unofficial hybrid per-key firmware, tested on one physical board: image, HEX, patch, source snapshot, GPL licence, step-by-step flash/recovery guide, checksums |
 | `THIRD_PARTY_NOTICES.md` | LCD protocol and firmware attribution/licence notices |
 
 ### Protocol summary

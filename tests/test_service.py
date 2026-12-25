@@ -342,6 +342,36 @@ class WiredServiceTests(unittest.TestCase):
         self.assertTrue(created[0].closed)
         self.assertTrue(service.is_alive)
 
+    def test_unanswered_wired_endpoint_in_24g_mode_is_explained_then_auto_reconnects(self):
+        battery = FakeBatteryHandle(73)
+        hid = FakeHid([WIRED, RECEIVER], {b"dongle": battery})
+        created = []
+
+        def factory(info, timeout_ms):
+            device = FakeViaDevice()
+            if not created:
+                device.fail_on = protocol.ProtocolError("wired endpoint inactive in wireless mode")
+            created.append(device)
+            return device
+
+        service = fast_service(hid_module=hid, factory=factory, scan_interval=0.05)
+        self.addCleanup(service.close)
+        service.start()
+        event = wait_for(service, lambda e: e.get("mode") == "error")
+        self.assertEqual(event["reason"], "wired_inactive")
+        self.assertTrue(event["receiver_present"])
+        self.assertEqual(event["battery"], 73)
+        self.assertIn("wireless mode", event["detail"])
+        self.assertTrue(created[0].closed)
+        self.assertGreaterEqual(len(battery.writes), 1)
+
+        # Once the keyboard's mode switch selects USB, the next scan connects
+        # normally without the user reopening the application.
+        connected = wait_for(service, lambda e: e.get("mode") == "connected")
+        self.assertFalse(connected["receiver_present"])
+        self.assertEqual(len(created), 2)
+        self.assertTrue(service.is_alive)
+
     def test_enumeration_failure_is_not_called_a_missing_driver(self):
         class ExplodingHid(FakeHid):
             def enumerate(self, vid=None, pid=None):

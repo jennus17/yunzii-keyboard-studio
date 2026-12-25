@@ -65,8 +65,13 @@ LEFT_X0, LEFT_X1 = 52, 348
 BRIGHT_Y, SPEED_Y = 316, 367
 PALETTE_Y = 651
 
-ROW_TOP, ROW_PITCH, ROW_H, ROW_W = 474, 23.0, 21.0, 339
-ROW_X = (444, 797)
+# Three compact columns leave room in the same card for the saved per-key mix.
+ROW_TOP, ROW_PITCH, ROW_H, ROW_W = 474, 30.5, 25.0, 220
+ROW_X = (444, 680, 916)
+PATTERN_ROWS = 7
+SAVED_MIX_NAME = "Saved per-key mix"
+# Representative LEDs for the tiny colour preview in the saved-mix row.
+MIX_PREVIEW_KEYS = (0, 35, 44, 58, 69, 80)
 
 SAVE_RECT = (1016, 718, 1156, 750)
 DISCARD_RECT = (912, 718, 1004, 750)
@@ -1213,11 +1218,17 @@ class LightStudioApp:
         if not self._is_connected():
             self._notice("Plug in via USB-C to change the lighting pattern.")
             return
+        if index == perkey.PERKEY_EFFECT and not self._custom_mix_available():
+            if not self._perkey_available:
+                self._notice("Saved per-key colors need the optional hybrid firmware.")
+            else:
+                self._notice("Reading the saved per-key mix is not ready yet.")
+            return
         changes: dict[str, int] = {}
         if index != self.state.effect:
             changes["effect"] = index
         # Picking a visible pattern when the keyboard is dark should reveal it.
-        if index != 0 and self.state.brightness == 0:
+        if index not in (0, perkey.PERKEY_EFFECT) and self.state.brightness == 0:
             changes["brightness"] = 192
         self._hex_error = ""
         self._change_state(changes)
@@ -1576,6 +1587,11 @@ class LightStudioApp:
         if self.mode == "error":
             if self.reason == "hid_unavailable":
                 return ("HID DRIVER MISSING", "#FFB8C0", RED, "#2B171C", "#61333B")
+            if self.reason == "wired_inactive":
+                label = "WIRED MODE NEEDED"
+                if self.battery is not None:
+                    label += f"  ·  BATTERY {self.battery}%"
+                return (label, "#FFD0A0", ACCENT, "#2B2118", "#634B32")
             return ("LIGHTING INTERFACE ERROR", "#FFB8C0", RED, "#2B171C", "#61333B")
         # disconnected
         if self.receiver_present:
@@ -1672,29 +1688,37 @@ class LightStudioApp:
     def _draw_pattern_card(self, tag: tuple[str, ...], active: bool) -> None:
         c = self.canvas
         c.create_text(444, 458, text="PATTERN LIBRARY", anchor="w", fill="#9BADC5", font=FONT_OVERLINE, tags=tag)
-        count_label = "PER-KEY  ·  CUSTOM" if self.state.effect == perkey.PERKEY_EFFECT else (
-            f"{self.state.effect:02d}  /  {PATTERN_COUNT:02d}"
-        )
+        custom_visible = self._perkey_available or self.state.effect == perkey.PERKEY_EFFECT
+        total = PATTERN_COUNT + int(custom_visible)
+        if self.state.effect == perkey.PERKEY_EFFECT:
+            count_label = "PER-KEY  ·  SAVED MIX"
+        else:
+            count_label = f"{self.state.effect:02d}  /  {total:02d}"
         c.create_text(1136, 458, text=count_label, anchor="e",
                       fill=ACCENT if active else TEXT_DIM, font=FONT_OVERLINE, tags=tag)
         accent_hex = self._hue_rgb_hex(value=235)
         selected_fill = blend("#152235", accent_hex, 0.25)
         selected_edge = blend("#1A2A40", accent_hex, 0.62)
         selected_text = blend(accent_hex, "#FFFFFF", 0.68)
-        for i in range(PATTERN_COUNT):
-            row = i % 10
-            col = i // 10
+        entries = list(range(PATTERN_COUNT))
+        if custom_visible:
+            entries.append(perkey.PERKEY_EFFECT)
+        for i in entries:
+            row = i % PATTERN_ROWS
+            col = i // PATTERN_ROWS
             x0 = ROW_X[col]
             y0 = ROW_TOP + row * ROW_PITCH
             selected = i == self.state.effect
-            hovered = self._hover_action == f"pattern:{i}" and active
+            is_custom = i == perkey.PERKEY_EFFECT
+            selectable = active and (not is_custom or self._custom_mix_available())
+            hovered = self._hover_action == f"pattern:{i}" and selectable
             fill = CARD
             outline = ""
             width = 1.0
             text_color = "#BFCCDE" if active else "#62738B"
             num_color = "#6F829A" if active else "#485970"
             if selected:
-                if active:
+                if selectable:
                     fill, outline, text_color, num_color = selected_fill, selected_edge, selected_text, "#FFC090"
                 else:
                     fill, outline, text_color, num_color = "#17212E", "#2C3B4F", "#91A2B8", "#74869E"
@@ -1706,13 +1730,37 @@ class LightStudioApp:
             c.create_text(x0 + 11, y0 + ROW_H / 2 + 0.2, text=f"{i:02d}", anchor="w",
                           fill=num_color, font=FONT_NUM, tags=tag)
             weight = "bold" if selected else "normal"
-            c.create_text(x0 + 31, y0 + ROW_H / 2 + 0.5, text=PATTERNS[i].name, anchor="w",
+            name = SAVED_MIX_NAME if is_custom else PATTERNS[i].name
+            c.create_text(x0 + 31, y0 + ROW_H / 2 + 0.5, text=name, anchor="w",
                           fill=text_color, font=("Segoe UI", 10, weight), tags=tag)
-            if PATTERNS[i].animated:
+            if is_custom:
+                self._draw_mix_preview(x0 + ROW_W - 14, y0 + ROW_H / 2, tag, active,
+                                       selected and selectable)
+            elif PATTERNS[i].animated:
                 dot = "#FFB784" if selected and active else ("#66788F" if not active else "#7E91A9")
                 c.create_oval(x0 + ROW_W - 15, y0 + ROW_H / 2 - 2.4,
                               x0 + ROW_W - 10.2, y0 + ROW_H / 2 + 2.4, fill=dot, outline="", tags=tag)
-            self._hit_controls.append((x0, y0, x0 + ROW_W, y0 + ROW_H, f"pattern:{i}", active))
+            self._hit_controls.append((x0, y0, x0 + ROW_W, y0 + ROW_H, f"pattern:{i}", selectable))
+
+    def _custom_mix_available(self) -> bool:
+        return bool(self._is_connected() and self._perkey_available and self._perkey_colors is not None)
+
+    def _draw_mix_preview(
+        self, cx: float, cy: float, tag: tuple[str, ...], active: bool, selected: bool
+    ) -> None:
+        """A few saved swatches make the custom entry recognisable at a glance."""
+        if not self._perkey_colors:
+            return
+        for position, key_index in enumerate(MIX_PREVIEW_KEYS):
+            led = perkey.KEY_LED_INDICES[key_index][0]
+            hue, saturation, value = self._perkey_colors[led]
+            colour = state_hex(hue, saturation, value)
+            if not active:
+                colour = blend(colour, CARD, 0.55)
+            px = cx - (len(MIX_PREVIEW_KEYS) - 1 - position) * 9
+            outline = "#FFC090" if selected else "#0A111B"
+            self.canvas.create_oval(px - 3.2, cy - 3.2, px + 3.2, cy + 3.2,
+                                    fill=colour, outline=outline, width=0.8, tags=tag)
 
     def _draw_footer(self, tag: tuple[str, ...], active: bool) -> None:
         c = self.canvas
@@ -1752,13 +1800,15 @@ class LightStudioApp:
         if self.mode == "scanning":
             return "Looking for your B75 PRO MAX over USB-C…", TEXT_MUTED
         if self.mode == "error":
+            if self.reason == "wired_inactive":
+                return "Cable detected, but the keyboard is still in 2.4G mode. Switch it to wired USB mode to customize.", "#FFC48B"
             return "Lighting control needs a moment of attention — see the preview for details.", "#FFAFB7"
         if self.mode == "disconnected":
             if self.reason == "lost":
                 return "Connection lost — reconnecting automatically…", "#FFC28C"
             if self.receiver_present:
-                return "2.4G receiver online. Plug in USB-C to control lighting and the LCD.", TEXT_MUTED
-            return "Plug in via USB-C to control lighting and the LCD. This window reconnects automatically.", TEXT_MUTED
+                return "2.4G receiver online. Connect USB-C and switch the keyboard to wired mode to customize.", TEXT_MUTED
+            return "Connect USB-C and switch the keyboard to wired mode to customize. This window reconnects automatically.", TEXT_MUTED
         if active:
             if self.demo:
                 return "Simulation only — your keyboard is not being changed.", "#E7B98F"
@@ -1903,6 +1953,12 @@ class LightStudioApp:
                 eyebrow = "SERVICE STOPPED"
                 title = "Lighting control hit an unexpected problem"
                 body = "Restart Keyboard Studio. If it keeps happening, launch it from a terminal to see the error details."
+            elif reason == "wired_inactive":
+                eyebrow = "CABLE CONNECTED  ·  2.4G ACTIVE"
+                title = "Switch the keyboard to wired mode"
+                body = ("The cable is connected, but the keyboard is still using its 2.4G receiver. "
+                        "Switch it to USB / wired mode with its mode switch or Fn shortcut, then try again. "
+                        "Lighting is read-only in 2.4G and Bluetooth.")
             else:
                 eyebrow = "CONNECTION TROUBLE"
                 title = "The lighting interface didn’t answer"
@@ -1921,16 +1977,16 @@ class LightStudioApp:
                 eyebrow = "ONE CABLE AWAY"
                 title = "Connect via USB-C to customize"
                 if self.battery is not None:
-                    body = (f"Your 2.4G receiver is online (battery {self.battery}%). Plug in a USB-C cable to "
-                            "control lighting and the LCD — 2.4G and Bluetooth are read-only.")
+                    body = (f"Your 2.4G receiver is online (battery {self.battery}%). Plug in a USB-C cable and "
+                            "switch the keyboard to wired mode to control lighting and the LCD. 2.4G and Bluetooth are read-only.")
                 else:
-                    body = ("Your 2.4G receiver is online. Plug in a USB-C cable to control lighting and the LCD — "
-                            "2.4G and Bluetooth are read-only.")
+                    body = ("Your 2.4G receiver is online. Plug in a USB-C cable and switch the keyboard to wired "
+                            "mode to control lighting and the LCD. 2.4G and Bluetooth are read-only.")
             else:
                 eyebrow = "ONE CABLE AWAY"
                 title = "Connect via USB-C to customize"
-                body = ("Lighting and LCD customization need a wired USB-C connection. Plug in the cable and "
-                        "this window connects automatically — no pairing needed.")
+                body = ("Lighting and LCD customization need a wired USB-C connection with the keyboard in wired "
+                        "mode. Plug in the cable and switch it to USB / wired — this window connects automatically.")
             self._draw_overlay_card(cx, cy, eyebrow, title, body, ACCENT, button="Rescan now")
             return
         # scanning / starting

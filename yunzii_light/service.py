@@ -385,13 +385,27 @@ class LightService:
                     try:
                         outcome = self._try_connect()
                     except _ConnectProblem as problem:
+                        reason = problem.reason
+                        receiver_present, battery = False, None
+                        # A cable can be attached while the keyboard is still
+                        # actively connected over 2.4G.  In that mode its wired
+                        # endpoint exists but never answers.  If the receiver
+                        # is online, say that clearly instead of blaming a
+                        # broken wired connection.
+                        if problem.reason == "handshake_failed":
+                            if now >= next_battery:
+                                cached_receiver = self._probe_receiver()
+                                next_battery = now + self._battery_interval
+                            receiver_present, battery = cached_receiver
+                            if receiver_present:
+                                reason = "wired_inactive"
                         self._emit_status(
                             {
                                 "mode": "error",
-                                "reason": problem.reason,
+                                "reason": reason,
                                 "detail": problem.detail,
-                                "receiver_present": False,
-                                "battery": None,
+                                "receiver_present": receiver_present,
+                                "battery": battery if receiver_present else None,
                             }
                         )
                         self._wait(0.05)

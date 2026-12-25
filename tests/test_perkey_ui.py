@@ -194,6 +194,39 @@ class PerkeyDialogTests(ui_helpers.TkTestCase):
         self.assertEqual(dialog.draft, before)
         self.assertFalse(dialog.dirty)
 
+    def test_fast_drag_interpolates_between_events_and_paints_every_crossed_key(self):
+        app, service = self.make_demo()
+        dialog = self.open_dialog()
+        before = dialog.draft
+        self.assertTrue(dialog.set_tool("paint"))
+        brush = dialog._brush
+        # A single large pointer jump across the Q–P row. Tk/Windows may
+        # deliver only the endpoints during a quick drag.
+        dialog._on_press(self.key_point(dialog, 29))  # Q
+        dialog._on_drag(self.key_point(dialog, 38))   # P
+        dialog._on_release(self.key_point(dialog, 38))
+        for index in range(29, 39):
+            self.assertEqual(perkey.key_color(dialog.draft, index), brush)
+        for index in (28, 39, 0, 80):
+            self.assertEqual(perkey.key_color(dialog.draft, index),
+                             perkey.key_color(before, index))
+        self.assertEqual(tuple(app._perkey_colors), tuple(dialog.saved))
+        dialog._discard()
+
+    def test_click_in_gap_or_on_outer_margin_does_not_select_a_neighbour(self):
+        app, service = self.make_demo()
+        dialog = self.open_dialog()
+        dialog.select_key(5)
+        x1, y1, x2, y2 = dialog.key_box(29)  # Q
+        # This point belonged to Q's old layout cell outside the painted cap.
+        dialog._on_press(SimpleNamespace(x=x1 - 1, y=(y1 + y2) / 2))
+        dialog._on_release(None)
+        self.assertEqual(dialog.selected_key, 5)
+        # The centre of the visible cap still selects Q.
+        dialog._on_press(self.key_point(dialog, 29))
+        dialog._on_release(None)
+        self.assertEqual(dialog.selected_key, 29)
+
     def test_hex_in_paint_mode_sets_only_the_brush(self):
         app, service = self.make_demo()
         dialog = self.open_dialog()

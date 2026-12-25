@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import messagebox
@@ -57,6 +58,7 @@ class PerkeyDialog:
         self._tool = "select"
         self._dragging = False
         self._drag_last_key: int | None = None
+        self._drag_last_point: tuple[float, float] | None = None
         self._busy = bool(getattr(app, "perkey_busy", False))
         self._message = ""
         self._message_error = False
@@ -175,17 +177,12 @@ class PerkeyDialog:
         return box[0] <= x <= box[2] and box[1] <= y <= box[3]
 
     def key_box(self, index: int) -> tuple[float, float, float, float]:
-        _matrix, x, y, width, height, _legend = perkey.KEYS[index]
-        x1 = KEY_LEFT + 15 + x * KEY_UNIT
-        y1 = KEY_TOP + 11 + y * KEY_UNIT
-        return (x1, y1, x1 + width * KEY_UNIT, y1 + height * KEY_UNIT)
+        return perkey.key_box(index, left=KEY_LEFT, top=KEY_TOP, unit=KEY_UNIT)
 
     def key_at_canvas(self, x: float, y: float) -> int | None:
-        grid_x = (x - KEY_LEFT - 15) / KEY_UNIT
-        grid_y = (y - KEY_TOP - 11) / KEY_UNIT
-        if grid_x < 0 or grid_y < 0:
-            return None
-        return perkey.key_at_position(grid_x, grid_y)
+        return perkey.key_at_canvas_position(
+            x, y, left=KEY_LEFT, top=KEY_TOP, unit=KEY_UNIT
+        )
 
     def _box(self, action: str) -> tuple[float, float, float, float] | None:
         return self.hit_boxes.get(action)
@@ -279,6 +276,7 @@ class PerkeyDialog:
             self._tool = tool
             self._dragging = False
             self._drag_last_key = None
+            self._drag_last_point = None
             self._hex_error = ""
             self._message = ""
             self._message_error = False
@@ -446,6 +444,7 @@ class PerkeyDialog:
             if self._tool == "paint" and self._can_edit():
                 self._dragging = True
                 self._drag_last_key = None
+                self._drag_last_point = (event.x, event.y)
                 self._drag_paint(key)
             else:
                 self.select_key(key)
@@ -464,13 +463,26 @@ class PerkeyDialog:
     def _on_drag(self, event: tk.Event) -> None:
         if not self._dragging:
             return
-        key = self.key_at_canvas(event.x, event.y)
-        if key is not None:
-            self._drag_paint(key)
+        end = (float(event.x), float(event.y))
+        start = self._drag_last_point or end
+        distance = math.hypot(end[0] - start[0], end[1] - start[1])
+        # Tk only sends the pointer positions sampled by the OS.  Walk the
+        # segment at two-pixel intervals so a quick drag cannot jump over a
+        # narrow keycap without painting it.
+        steps = max(1, int(math.ceil(distance / 2.0)))
+        for step in range(1, steps + 1):
+            amount = step / steps
+            x = start[0] + (end[0] - start[0]) * amount
+            y = start[1] + (end[1] - start[1]) * amount
+            key = self.key_at_canvas(x, y)
+            if key is not None:
+                self._drag_paint(key)
+        self._drag_last_point = end
 
     def _on_release(self, _event: tk.Event) -> None:
         self._dragging = False
         self._drag_last_key = None
+        self._drag_last_point = None
 
     def _on_motion(self, event: tk.Event) -> None:
         if self._dragging:

@@ -434,5 +434,35 @@ class PerKeyServiceTests(unittest.TestCase):
         self.assertTrue(service.events.empty())
 
 
+class PointerGeometryTests(unittest.TestCase):
+    """Pointer hit testing must follow the keycap art, not the layout grid."""
+
+    def test_every_keycap_centre_hits_exactly_its_own_key(self):
+        for index in range(len(KEYS)):
+            x1, y1, x2, y2 = perkey.key_box(index, left=60, top=120, unit=31.5)
+            self.assertEqual(
+                perkey.key_at_canvas_position((x1 + x2) / 2, (y1 + y2) / 2,
+                                              left=60, top=120, unit=31.5),
+                index,
+            )
+
+    def test_old_rectangular_grid_edges_now_miss(self):
+        left, top, unit = 60.0, 120.0, 31.5
+        x1, y1, x2, y2 = perkey.key_box(0, left=left, top=top, unit=unit)
+        # These points were inside the old raw layout cell, but lie on the
+        # canvas/bezel margin or inside the rounded-off corner of the keycap.
+        self.assertIsNone(perkey.key_at_canvas_position(x1 - 2, (y1 + y2) / 2,
+                                                        left=left, top=top, unit=unit))
+        self.assertIsNone(perkey.key_at_canvas_position(x1 + 1, y1 + 1,
+                                                        left=left, top=top, unit=unit))
+        # Gaps between caps are deliberately not painted.
+        q = perkey.key_box(29, left=left, top=top, unit=unit)
+        self.assertIsNone(perkey.key_at_canvas_position(q[2] + 1, (q[1] + q[3]) / 2,
+                                                        left=left, top=top, unit=unit))
+        # At radius distance from the rounded corner inside the cap it hits.
+        self.assertEqual(perkey.key_at_canvas_position(x1 + 7, y1 + 7,
+                                                       left=left, top=top, unit=unit), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

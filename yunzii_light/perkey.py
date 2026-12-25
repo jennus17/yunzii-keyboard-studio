@@ -37,6 +37,13 @@ EDITABLE_LEDS: frozenset[int] = frozenset(
 )
 AUXILIARY_LEDS: tuple[int, ...] = (83, 84)
 
+# Shared with art.draw_keyboard.  A pointer hits the *drawn keycap*, not the
+# invisible parts of its layout cell (the margins and the gaps between caps).
+KEY_PAD_X = 15.0
+KEY_PAD_TOP = 11.0
+KEY_INSET = 3.0
+KEY_CORNER_RADIUS = 7.0
+
 HSVColor = tuple[int, int, int]
 ColorList = tuple[HSVColor, ...]
 
@@ -140,6 +147,49 @@ def key_at_position(x: float, y: float) -> int | None:
     return None
 
 
+def key_box(
+    index: int,
+    *,
+    left: float = 0.0,
+    top: float = 0.0,
+    unit: float = 1.0,
+) -> tuple[float, float, float, float]:
+    """Bounding box of the keycap that :func:`art.draw_keyboard` draws."""
+    _matrix, x, y, width, height, _legend = KEYS[index]
+    x1 = left + KEY_PAD_X + x * unit + KEY_INSET
+    y1 = top + KEY_PAD_TOP + y * unit + KEY_INSET
+    return (x1, y1, x1 + width * unit - KEY_INSET * 2, y1 + height * unit - KEY_INSET * 2)
+
+
+def _inside_rounded_box(
+    x: float, y: float, box: tuple[float, float, float, float], radius: float
+) -> bool:
+    x1, y1, x2, y2 = box
+    if not (x1 <= x <= x2 and y1 <= y <= y2):
+        return False
+    # Only the four rounded corners need a curved boundary; everywhere else
+    # the keycap is a plain rectangle.  Include the outline itself.
+    cx = x1 + radius if x < x1 + radius else x2 - radius if x > x2 - radius else x
+    cy = y1 + radius if y < y1 + radius else y2 - radius if y > y2 - radius else y
+    return (x - cx) ** 2 + (y - cy) ** 2 <= radius**2
+
+
+def key_at_canvas_position(
+    x: float,
+    y: float,
+    *,
+    left: float,
+    top: float,
+    unit: float,
+) -> int | None:
+    """Return the key whose visible rounded keycap contains a canvas point."""
+    for index in range(len(KEYS)):
+        box = key_box(index, left=left, top=top, unit=unit)
+        if _inside_rounded_box(x, y, box, KEY_CORNER_RADIUS):
+            return index
+    return None
+
+
 PRESET_NAMES: tuple[str, ...] = (
     "Aurora", "Sunset", "Lagoon", "Rainbow", "Ember", "Sakura",
     "Ocean", "Neon", "Candy", "Forest", "Twilight", "Frost",
@@ -212,15 +262,21 @@ __all__ = [
     "AUXILIARY_LEDS",
     "EDITABLE_LEDS",
     "HSVColor",
+    "KEY_CORNER_RADIUS",
+    "KEY_INSET",
     "KEY_LED_INDICES",
     "KEY_NAMES",
+    "KEY_PAD_TOP",
+    "KEY_PAD_X",
     "LED_COUNT",
     "PERKEY_EFFECT",
     "PRESET_NAMES",
     "blank_colors",
     "clear_key",
     "fill_colors",
+    "key_at_canvas_position",
     "key_at_position",
+    "key_box",
     "key_color",
     "paint_key",
     "preset_colors",

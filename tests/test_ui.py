@@ -8,10 +8,13 @@ from yunzii_light.app import (
     KEY_LEFT,
     LEFT_X1,
     LightStudioApp,
+    PATTERN_ROWS,
     ROW_PITCH,
     ROW_TOP,
+    ROW_X,
     SAVE_RECT,
 )
+from yunzii_light import perkey
 from yunzii_light.service import LightService
 
 
@@ -208,6 +211,38 @@ class DemoUiTests(TkTestCase):
         self.assertEqual(app.state.effect, 8)
         self.assertTrue(app._is_animating())
 
+    def test_saved_perkey_mix_is_a_selectable_pattern_library_entry(self):
+        app, _service = self.make_demo()
+        self.assertTrue(app._custom_mix_available())
+        texts = self.canvas_texts(app)
+        self.assertIn("Saved per-key mix", texts)
+        self.assertIn("05  /  21", texts)
+
+        row = perkey.PERKEY_EFFECT % PATTERN_ROWS
+        col = perkey.PERKEY_EFFECT // PATTERN_ROWS
+        position = (ROW_X[col] + 80, ROW_TOP + ROW_PITCH * row + 12)
+        self.assertEqual(app._find_hit(*position), ("pattern:20", True))
+        app._on_press(SimpleNamespace(x=position[0], y=position[1]))
+        self.assertEqual(app.state.effect, perkey.PERKEY_EFFECT)
+        self.assertFalse(app._is_animating())
+        self.assertIn("PER-KEY  ·  SAVED MIX", self.canvas_texts(app))
+        self.assertTrue(pump_until(
+            self.root,
+            lambda: app._flush_after_id is None and not app._pending_fields,
+        ))
+        app._on_save()
+        self.assertTrue(app.saving)
+        self.assertTrue(pump_until(self.root, lambda: not app.saving and app._toast is not None))
+        self.assertFalse(app.dirty)
+        self.assertEqual(app._baseline.effect, perkey.PERKEY_EFFECT)
+
+        # Leaving the saved mix returns to a normal firmware effect.
+        app._on_pattern(1)
+        self.assertEqual(app.state.effect, 1)
+        self.assertTrue(pump_until(
+            self.root,
+            lambda: app._flush_after_id is None and not app._pending_fields,
+        ))
 
 class StubUiTests(TkTestCase):
     def make_stub(self):
@@ -230,6 +265,8 @@ class StubUiTests(TkTestCase):
         pattern_hit = (460, ROW_TOP + ROW_PITCH * 5 + 10)
         self.assertEqual(app._find_hit(*pattern_hit), ("pattern:5", False))
         self.assertEqual(app._find_hit(SAVE_RECT[0] + 20, SAVE_RECT[1] + 10), ("save", False))
+        self.assertIn("Connect USB-C and switch the keyboard to wired mode to customize.",
+                      app._footer_message(True)[0])
         before = app.state.copy()
         app._on_press(SimpleNamespace(x=pattern_hit[0], y=pattern_hit[1]))
         self.assertEqual(app.state, before)
@@ -238,7 +275,7 @@ class StubUiTests(TkTestCase):
         self.assertIn("Connect via USB-C to customize", texts)
         self.assertIn("battery 87%", texts)
         self.assertIn("read-only", texts)
-        self.assertIn("Plug in a USB-C cable to control lighting and the LCD", texts)
+        self.assertIn("switch the keyboard to wired mode", texts)
         rescan = rescan_center(app)
         self.assertEqual(app._find_hit(*rescan), ("rescan", True))
         app._on_press(SimpleNamespace(x=rescan[0], y=rescan[1]))
@@ -286,6 +323,23 @@ class StubUiTests(TkTestCase):
         self.assertTrue(app._is_animating())
         self.assertIsNotNone(app._anim_after_id)
 
+    def test_saved_mix_entry_is_hidden_on_stock_firmware(self):
+        app, service = self.make_stub()
+        state = {"brightness": 180, "effect": 3, "speed": 120, "hue": 20, "saturation": 220}
+        service.push(type="status", mode="connected", state=state, protocol="0x000C",
+                     demo=False, receiver_present=False, battery=None, perkey_capable=False)
+        self.assertTrue(pump_until(self.root, lambda: app.mode == "connected"))
+        texts = self.canvas_texts(app)
+        self.assertNotIn("Saved per-key mix", texts)
+        self.assertIn("03  /  20", texts)
+        position = (ROW_X[2] + 80, ROW_TOP + ROW_PITCH * 6 + 12)
+        self.assertEqual(app._find_hit(*position), (None, False))
+        before = app.state.copy()
+        app._on_pattern(perkey.PERKEY_EFFECT)
+        self.assertEqual(app.state, before)
+        self.assertIn("optional hybrid firmware", app._toast["text"])
+        self.assertNotIn(("set", "effect", perkey.PERKEY_EFFECT), service.requests)
+
     def test_error_overlays_and_rescan_controls(self):
         app, service = self.make_stub()
         service.push(type="status", mode="error", reason="hid_unavailable", detail="missing",
@@ -295,6 +349,26 @@ class StubUiTests(TkTestCase):
         texts = " ".join(self.canvas_texts(app))
         self.assertIn("HID support isn’t installed", texts)
         self.assertIn("pip install -r requirements.txt", texts)
+        self.assertEqual(app._find_hit(*rescan_center(app)), ("rescan", True))
+        app._on_rescan()
+        self.assertEqual(service.rescans, 1)
+
+    def test_cable_in_24g_mode_gets_specific_guidance_not_a_broken_interface_error(self):
+        app, service = self.make_stub()
+        app.state = app.state.copy()
+        before = app.state.copy()
+        service.push(type="status", mode="error", reason="wired_inactive",
+                     detail="handshake timed out", receiver_present=True, battery=87)
+        self.assertTrue(pump_until(self.root, lambda: app.mode == "error"))
+        self.assertEqual(app.reason, "wired_inactive")
+        self.assertEqual(app._status_appearance()[0], "WIRED MODE NEEDED  ·  BATTERY 87%")
+        texts = " ".join(self.canvas_texts(app))
+        self.assertIn("Switch the keyboard to wired mode", texts)
+        self.assertIn("still using its 2.4G receiver", texts)
+        self.assertIn("Fn shortcut", texts)
+        self.assertIn("still in 2.4G mode", texts)
+        self.assertNotIn("The lighting interface didn’t answer", texts)
+        self.assertEqual(app.state, before)
         self.assertEqual(app._find_hit(*rescan_center(app)), ("rescan", True))
         app._on_rescan()
         self.assertEqual(service.rescans, 1)
