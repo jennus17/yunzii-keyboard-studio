@@ -180,6 +180,27 @@ class PerKeyDataTests(unittest.TestCase):
         self.assertIsNone(perkey.key_at_position(-1.0, 0.0))
         self.assertIsNone(perkey.key_at_position(x + width + 0.01, y + height + 0.01))
 
+    def test_fill_colors_sets_every_key_emitter_but_leaves_aux_and_input_alone(self):
+        initial = perkey.validate_colors(sample_colors())
+        before = tuple(initial)
+        filled = perkey.fill_colors(initial, (17, 201, 233))
+        self.assertEqual(initial, before)
+        self.assertEqual(len(filled), 85)
+        self.assertEqual(perkey.validate_colors(filled), tuple(filled))
+        for index, color in enumerate(filled):
+            if index in perkey.EDITABLE_LEDS:
+                self.assertEqual(color, (17, 201, 233))
+            else:
+                self.assertIn(index, perkey.AUXILIARY_LEDS)
+                self.assertEqual(color, initial[index])
+        erased = perkey.fill_colors(initial, (0, 0, 0))
+        for index, color in enumerate(erased):
+            self.assertEqual(color, (0, 0, 0) if index in perkey.EDITABLE_LEDS else initial[index])
+        with self.assertRaises(ValueError):
+            perkey.fill_colors(initial, (256, 0, 0))
+        with self.assertRaises(ValueError):
+            perkey.fill_colors(initial[:-1], (1, 2, 3))
+
     def test_presets_cover_all_85_leds_including_siblings_and_leave_aux_dark(self):
         for name in perkey.PRESET_NAMES:
             with self.subTest(name=name):
@@ -196,6 +217,20 @@ class PerKeyDataTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             perkey.preset_colors("nope")
         self.assertEqual(perkey.blank_colors(), [(0, 0, 0)] * 85)
+
+    def test_extended_palette_library_has_twelve_distinct_gradients(self):
+        self.assertEqual(len(perkey.PRESET_NAMES), 12)
+        self.assertEqual(len(set(perkey.PRESET_NAMES)), 12)
+        self.assertEqual(
+            perkey.PRESET_NAMES[4:],
+            ("Ember", "Sakura", "Ocean", "Neon", "Candy", "Forest", "Twilight", "Frost"),
+        )
+        mixes = [tuple(perkey.preset_colors(name)) for name in perkey.PRESET_NAMES]
+        self.assertEqual(len(set(mixes)), 12)
+        # A gradient varies across the board rather than repeating one colour.
+        for name in perkey.PRESET_NAMES[4:]:
+            colors = perkey.preset_colors(name)
+            self.assertGreater(len({colors[group[0]] for group in perkey.KEY_LED_INDICES}), 12, name)
 
 
 class HybridProtocolTests(unittest.TestCase):

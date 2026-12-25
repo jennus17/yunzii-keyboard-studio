@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import unittest
+from types import SimpleNamespace
 
 from tests import test_ui as ui_helpers
 from yunzii_light import perkey
+from yunzii_light.colorutil import hsv_to_rgb, palette_hsv, state_hex
+from yunzii_light.constants import PALETTE
 
 
 def canvas_texts(widget):
@@ -134,6 +137,153 @@ class PerkeyDialogTests(ui_helpers.TkTestCase):
         self.assertTrue(dialog.dirty)
         self.assertEqual(tuple(app._perkey_colors), tuple(dialog.saved))
         dialog._discard()
+        self.assertEqual(dialog.draft, before)
+
+    @staticmethod
+    def key_point(dialog, index):
+        x1, y1, x2, y2 = dialog.key_box(index)
+        return SimpleNamespace(x=(x1 + x2) / 2, y=(y1 + y2) / 2)
+
+    def test_paint_tool_changes_the_brush_and_drag_paints_a_stroke_as_a_draft(self):
+        app, service = self.make_demo()
+        dialog = self.open_dialog()
+        before = dialog.draft
+        service_before = tuple(app._perkey_colors)
+        self.assertIn("tool:select", dialog.hit_boxes)
+        self.assertIn("tool:paint", dialog.hit_boxes)
+        self.assertIn("fill_all", dialog.hit_boxes)
+        self.assertTrue(dialog.set_tool("paint"))
+        self.assertEqual(dialog.tool, "paint")
+        self.assertFalse(dialog.set_tool("spray"))
+        self._texts = canvas_texts(dialog)
+        self.assertIn("PAINT BRUSH", self._texts)
+        self.assertIn("Enter to set brush", self._texts)
+        self.assertIn("Painting: click a key or drag across keys. Pick a palette color to change the brush.", self._texts)
+
+        # Choosing a colour in Paint mode changes the brush, not the selected key.
+        dialog._activate("palette:2")  # lemon
+        hue, saturation = palette_hsv(PALETTE[2])
+        expected = (hue, saturation, 245)
+        self.assertEqual(dialog._brush, expected)
+        self.assertEqual(dialog.draft, before)
+        self.assertFalse(dialog.dirty)
+        self.assertEqual(dialog.hex_entry.get(), state_hex(*expected))
+        self.assertIn("Lemon is now your brush", " ".join(canvas_texts(dialog)))
+
+        # Moving without a held button is not a stroke.
+        dialog._on_drag(self.key_point(dialog, 29))
+        self.assertEqual(dialog.draft, before)
+
+        keys = [29, 30, 31]  # Q, W, E
+        dialog._on_press(self.key_point(dialog, keys[0]))
+        dialog._on_drag(self.key_point(dialog, keys[1]))
+        dialog._on_drag(self.key_point(dialog, keys[1]))  # same key again: harmless
+        dialog._on_drag(self.key_point(dialog, keys[2]))
+        dialog._on_release(self.key_point(dialog, keys[2]))
+        for index in keys:
+            self.assertEqual(perkey.key_color(dialog.draft, index), expected)
+        self.assertEqual(perkey.key_color(dialog.draft, 32), perkey.key_color(before, 32))
+        self.assertTrue(dialog.dirty)
+        self.assertEqual(dialog.tool, "paint")
+        self.assertEqual(tuple(app._perkey_colors), service_before)
+
+        # Releasing ends the stroke: another hover does not paint.
+        dialog._on_drag(self.key_point(dialog, 32))
+        self.assertEqual(perkey.key_color(dialog.draft, 32), perkey.key_color(before, 32))
+        dialog._discard()
+        self.assertEqual(dialog.draft, before)
+        self.assertFalse(dialog.dirty)
+
+    def test_hex_in_paint_mode_sets_only_the_brush(self):
+        app, service = self.make_demo()
+        dialog = self.open_dialog()
+        before = dialog.draft
+        self.assertTrue(dialog.set_tool("paint"))
+        dialog._hex_var.set("#FF0000")
+        dialog._apply_hex_event()
+        self.assertEqual(dialog.draft, before)
+        self.assertFalse(dialog.dirty)
+        self.assertEqual(hsv_to_rgb(*dialog._brush), (255, 0, 0))
+        self.assertEqual(dialog.hex_entry.get(), "#FF0000")
+        self.assertIn("Brush updated", dialog._message)
+
+        dialog._hex_var.set("not a color")
+        dialog._apply_hex_event()
+        self.assertEqual(dialog.draft, before)
+        self.assertEqual(dialog._hex_error, "Use a hex color like #FF8A3D.")
+
+        dialog._hex_var.set("#FF0000")
+        dialog._apply_hex_event()
+        dialog._on_press(self.key_point(dialog, 14))  # the 1 key
+        dialog._on_release(self.key_point(dialog, 14))
+        self.assertEqual(hsv_to_rgb(*perkey.key_color(dialog.draft, 14)), (255, 0, 0))
+        self.assertTrue(dialog.dirty)
+
+    def test_fill_all_uses_brush_and_clear_brush_turns_every_key_off(self):
+        app, service = self.make_demo()
+        dialog = self.open_dialog()
+        before = dialog.draft
+        self.assertTrue(dialog.set_tool("paint"))
+        dialog._activate("palette:7")  # orchid
+        hue, saturation = palette_hsv(PALETTE[7])
+        expected = (hue, saturation, 245)
+        self.assertEqual(dialog.draft, before)  # picking the brush alone changes nothing
+        dialog._activate("fill_all")
+        self.assertTrue(dialog.dirty)
+        for index in range(len(perkey.KEYS)):
+            self.assertEqual(perkey.key_color(dialog.draft, index), expected)
+            for led in perkey.KEY_LED_INDICES[index]:
+                self.assertEqual(dialog.draft[led], expected)
+        for led in perkey.AUXILIARY_LEDS:
+            self.assertEqual(dialog.draft[led], before[led])
+        self.assertIn("Filled all 81 keys with " + state_hex(*expected), dialog._message)
+        self.assertEqual(tuple(app._perkey_colors), tuple(dialog.saved))
+
+        # Clear this key acts as an eraser; Fill all keys then turns everything off.
+        dialog.select_key(5)
+        dialog._activate("clear_key")
+        self.assertEqual(dialog._brush, (0, 0, 0))
+        dialog._activate("fill_all")
+        self.assertEqual(tuple(dialog.draft), tuple(perkey.blank_colors()))
+        self.assertTrue(dialog.dirty)
+        self.assertIn("off", dialog._message)
+
+    def test_twelve_presets_fit_in_two_rows_and_apply_as_one_draft(self):
+        app, service = self.make_demo()
+        dialog = self.open_dialog()
+        texts = canvas_texts(dialog)
+        self.assertEqual(len(perkey.PRESET_NAMES), 12)
+        boxes = []
+        for index, name in enumerate(perkey.PRESET_NAMES):
+            self.assertIn(f"preset:{index}", dialog.hit_boxes)
+            self.assertIn(name, texts)
+            box = dialog.hit_boxes[f"preset:{index}"]
+            boxes.append(box)
+            self.assertGreaterEqual(box[0], 20)
+            self.assertLessEqual(box[2], 1020)
+            self.assertLessEqual(box[3], 738)
+        for index, a in enumerate(boxes):
+            for b in boxes[index + 1:]:
+                overlap = a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+                self.assertFalse(overlap)
+        dialog._activate("preset:11")
+        self.assertEqual(tuple(dialog.draft), tuple(perkey.preset_colors("Frost")))
+        self.assertTrue(dialog.dirty)
+        self.assertIn("Frost", dialog._message)
+        self.assertIn("save", dialog.hit_boxes)
+
+    def test_stock_firmware_disables_paint_fill_and_the_new_tools(self):
+        app, service = self.make_demo()
+        app._perkey_available = False
+        app._perkey_colors = None
+        app._perkey_busy = False
+        dialog = self.open_dialog()
+        self.assertFalse(dialog.set_tool("paint"))
+        self.assertEqual(dialog.tool, "select")
+        for action in ("fill_all", "tool:select", "tool:paint", "preset:11"):
+            self.assertNotIn(action, dialog.hit_boxes)
+        before = dialog.draft
+        dialog._activate("fill_all")
         self.assertEqual(dialog.draft, before)
 
 

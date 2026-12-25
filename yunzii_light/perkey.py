@@ -116,6 +116,16 @@ def clear_key(colors: Sequence[HSVColor], key_index: int) -> list[HSVColor]:
     return paint_key(colors, key_index, (0, 0, 0))
 
 
+def fill_colors(colors: Sequence[HSVColor], color: Sequence[int]) -> list[HSVColor]:
+    """Return a new colour list with every key (and its sibling LEDs) set."""
+    checked = validate_colors(colors)
+    triple = validate_colors([color] + [(0, 0, 0)] * 84)[0]
+    result = list(checked)
+    for led in EDITABLE_LEDS:
+        result[led] = triple
+    return result
+
+
 def key_color(colors: Sequence[HSVColor], key_index: int) -> HSVColor:
     if not 0 <= key_index < len(KEY_LED_INDICES):
         raise ValueError("No such key")
@@ -130,7 +140,10 @@ def key_at_position(x: float, y: float) -> int | None:
     return None
 
 
-PRESET_NAMES: tuple[str, ...] = ("Aurora", "Sunset", "Lagoon", "Rainbow")
+PRESET_NAMES: tuple[str, ...] = (
+    "Aurora", "Sunset", "Lagoon", "Rainbow", "Ember", "Sakura",
+    "Ocean", "Neon", "Candy", "Forest", "Twilight", "Frost",
+)
 
 
 def preset_colors(name: str) -> list[HSVColor]:
@@ -153,10 +166,42 @@ def preset_colors(name: str) -> list[HSVColor]:
             hue = int((112 + 78 * nx + 21 * ny) % 256)
             saturation = 235
             value = int(246 - 24 * ny)
-        else:  # Rainbow
+        elif name == "Rainbow":
             hue = int((nx * 256.0) % 256)
             saturation = 228
             value = int(248 - 12 * ny)
+        elif name == "Ember":
+            hue = int((1 + 33 * nx + 4 * ny) % 256)
+            saturation = int(246 - 26 * ny)
+            value = int(202 + 44 * nx)
+        elif name == "Sakura":
+            hue = int((225 + 27 * nx + 10 * ny) % 256)
+            saturation = int(132 - 24 * ny)
+            value = int(250 + 4 * (1 - ny))
+        elif name == "Ocean":
+            hue = int((174 - 52 * nx + 12 * ny) % 256)
+            saturation = int(238 - 18 * ny)
+            value = int(240 - 16 * ny - 12 * nx)
+        elif name == "Neon":
+            hue = int((226 - 102 * nx + 16 * ny) % 256)
+            saturation = int(250 - 8 * ny)
+            value = int(244 + 11 * nx)
+        elif name == "Candy":
+            hue = int((246 + nx * 410 + ny * 16) % 256)
+            saturation = int(164 - 30 * ny)
+            value = int(250 + 3 * (1 - ny))
+        elif name == "Forest":
+            hue = int((106 - 54 * nx + 10 * ny) % 256)
+            saturation = int(224 - 28 * ny)
+            value = int(226 - 25 * ny - 5 * nx)
+        elif name == "Twilight":
+            hue = int((166 + 69 * nx + 8 * ny) % 256)
+            saturation = int(238 - 30 * ny)
+            value = int(214 + 30 * (1 - ny))
+        else:  # Frost
+            hue = int((141 + 33 * nx + 8 * ny) % 256)
+            saturation = int(100 - 68 * nx)
+            value = int(250 - 12 * ny)
         color = (max(0, min(255, hue)), max(0, min(255, saturation)), max(0, min(255, value)))
         for led in KEY_LED_INDICES[key_index]:
             colors[led] = color
@@ -174,6 +219,7 @@ __all__ = [
     "PRESET_NAMES",
     "blank_colors",
     "clear_key",
+    "fill_colors",
     "key_at_position",
     "key_color",
     "paint_key",

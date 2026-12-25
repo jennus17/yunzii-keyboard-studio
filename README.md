@@ -7,17 +7,22 @@ GIF, switch its screen, sync its clock, and clear a stored picture or GIF. It
 can also read and customize the keyboard's real **Windows and macOS Fn
 shortcuts**.
 
-**New in 1.6:** a **Per-key colors** editor for painting each key separately,
-with a live keyboard canvas, hex and palette colors, gradient presets, and
-save/read-back. Per-key lighting is not available in the stock firmware, so
-the window is read-only on an unmodified keyboard. Version 1.6 includes an
-**optional, unofficial hybrid firmware candidate** that adds this capability.
-It has been flashed for initial hardware bring-up: the app identified the
-hybrid and read back its 85-LED buffer. Painting, saving, and persistence
-across a power cycle are still awaiting full physical validation.
-See [Per-key colors](#per-key-colors-optional-hybrid-firmware).
-All the stock lighting, LCD, shortcut, tray, startup, and volume features keep
-working without flashing anything.
+**New in 1.7:** the **Per-key colors** editor now has a **Paint** brush for
+clicking or dragging across keys, **Fill all keys** for applying the current
+brush in one click, and **12 quick palettes** — the original Aurora, Sunset,
+Lagoon, and Rainbow plus Ember, Sakura, Ocean, Neon, Candy, Forest, Twilight,
+and Frost. Draft, discard, and saved-readback behavior is unchanged.
+
+The **Per-key colors** editor was introduced in 1.6. It paints each key
+separately on a live keyboard canvas with hex, palette colors, gradient
+presets, and save/read-back. Per-key lighting is not available in the stock
+firmware, so the window is read-only on an unmodified keyboard. The optional,
+unofficial **hybrid firmware candidate** adds this capability. It has been
+flashed and confirmed working on a physical B75 PRO MAX, including saving and
+reconnecting. See [Per-key colors](#per-key-colors-optional-hybrid-firmware)
+and the [firmware notes](firmware/yunzii-b75-pro-max-hybrid-v1.0.0/README.md)
+before flashing. All the stock lighting, LCD, shortcut, tray, startup, and
+volume features keep working without flashing anything.
 
 Version 1.5 added the live Caps Lock/WIN/2.4G/BT indicators to the illustrated
 keyboard preview and renamed the app and executable to **Yunzii Keyboard
@@ -112,17 +117,19 @@ keyboard's 85 addressable LEDs (Enter and left Shift each use two LEDs).
 
 ![The Per-key colors editor showing the Aurora mix](docs/per-key-colors.png)
 
+![Per-key Paint mode with three brush colors painted across the keyboard canvas](docs/per-key-paint.png)
+
 **Stock firmware does not expose per-key color memory.** On a stock keyboard
 the window opens with a `STOCK FIRMWARE · READ ONLY` notice and cannot save
 anything. It never pretends to paint keys that the firmware cannot address.
 The optional hybrid firmware build is in
 [`firmware/yunzii-b75-pro-max-hybrid-v1.0.0`](firmware/yunzii-b75-pro-max-hybrid-v1.0.0).
-It compiles cleanly and has unit/protocol coverage. Initial bring-up on one
-physical keyboard confirmed the USB connection, VIA `0x0009`, the hybrid
-capability probe, and readback of the 85-LED buffer. Painting, saving, and a
-power-cycle persistence test have **not** yet been fully validated. Flashing
-is optional, third-party, and at your own risk. If you install it, the window identifies it with a green
-`HYBRID FIRMWARE · 85 LEDS` badge.
+It compiles cleanly and has unit/protocol coverage. Bring-up on one physical
+keyboard confirmed the USB connection, VIA `0x0009`, the hybrid capability
+probe, readback of the 85-LED buffer, and saving a per-key mix that survives a
+reconnect. Flashing is optional, third-party, and at your own risk. If you
+install it, the window identifies it with a green `HYBRID FIRMWARE · 85 LEDS`
+badge.
 
 With a detected hybrid keyboard:
 
@@ -131,15 +138,22 @@ With a detected hybrid keyboard:
 2. Pick one of the ten palette colors, or enter a hex color such as `#FF8A3D`
    and press **Enter**. The selected key's swatch and the canvas update in the
    preview immediately. A hex color includes its brightness; `#000000` is off.
-3. Or apply one of the four **Quick palettes** — Aurora, Sunset, Lagoon, or
-   Rainbow — to replace the draft with a gradient across all keys. **Clear all**
-   blacks out the draft. These actions do not save by themselves.
-4. **Save to keyboard** sends the 85 LED colors in ten chunks, switches the
+3. Switch **Tool** to **Paint** to color directly on the keyboard canvas.
+   Click a key for a single dab, or hold and drag across keys for a stroke.
+   In Paint mode, a palette color or hex entry sets the **brush** without
+   changing the draft. **Fill all keys** applies the current brush to all 81
+   keys at once. Use Clear this key to turn the brush off and erase, or use
+   **Select** mode to edit one selected key at a time.
+4. Or apply one of the twelve **Quick palettes** — Aurora, Sunset, Lagoon,
+   Rainbow, Ember, Sakura, Ocean, Neon, Candy, Forest, Twilight, or Frost — to
+   replace the draft with a gradient across all keys. **Clear all** blacks out
+   the draft. These actions do not save by themselves.
+5. **Save to keyboard** sends the 85 LED colors in ten chunks, switches the
    keyboard to the custom Direct effect, reads the mix back, and commits it to
    the keyboard's per-key EEPROM. The footer confirms when it is in sync.
    **Discard edits** returns to the last loaded or saved mix. **Done** just
    closes the window; edits you did not save are discarded.
-5. The mix is stored on the keyboard, not on this PC. Use **Save** before
+6. The mix is stored on the keyboard, not on this PC. Use **Save** before
    unplugging if you want to keep a new draft. Opening the window again reads
    the saved colors back. Selecting an ordinary pattern in the main window
    leaves the mix stored, so you can return to **Per-key colors** to recall it.
@@ -374,13 +388,16 @@ On the development machine:
   stock-firmware refusal path, and the main-window integration are covered by
   automated unit, protocol, service, and Tk UI tests. The optional hybrid
   firmware **compiles** and was checked statically, then flashed to a physical
-  B75 PRO MAX for initial bring-up. The app detected VIA `0x0009` and the
-  hybrid's 85-LED readback through the packaged build. Per-key painting, save
-  to EEPROM, and power-cycle persistence have **not** been validated on
-  hardware; treat those features as experimental. The stock firmware
-  verification from earlier releases above remains the hardware-tested path.
-- The single-file v1.6.1 executable (`YunziiKeyboardStudio.exe`) is built with
-  PyInstaller and smoke-tested. Version 1.6.1 fixes the v1.6.0 executable's
+  B75 PRO MAX. The app detected VIA `0x0009` and the hybrid's 85-LED readback
+  through the packaged build. After the missing packaged HID backend was
+  fixed in 1.6.1, painting, saving, and readback after reconnecting were
+  confirmed working on that physical keyboard. Version 1.7 adds paint/drag
+  strokes, fill-all, and eight more presets with unit and Tk UI coverage; the
+  new gestures are also smoke-tested in the packaged executable's demo mode.
+  The stock firmware verification from earlier releases above remains the
+  original hardware-tested path.
+- The single-file v1.7.0 executable (`YunziiKeyboardStudio.exe`) is built with
+  PyInstaller and smoke-tested. Version 1.6.1 fixed the v1.6.0 executable's
   missing Windows HID backend. The build now verifies that the real `hidapi`
   module imports before packaging. Version 1.5 renamed the window title and UI copy
   to **Yunzii Keyboard Studio** and added live status lights to the keyboard
@@ -439,7 +456,7 @@ preview reports volume as unavailable.
 
 ```powershell
 python -m pip install -r requirements-dev.txt
-python -m unittest discover -s tests -t . -v    # 172 tests
+python -m unittest discover -s tests -t . -v    # 179 tests
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
 
@@ -453,8 +470,8 @@ fallbacks are non-fatal.
 | Path | Purpose |
 | --- | --- |
 | `yunzii_light/protocol.py` | HID transport, stock VIA RGB Matrix commands, VialRGB Direct framing/detection, raw report access, optional receiver battery query |
-| `yunzii_light/perkey.py` | 85-LED physical mapping, validation, draft paint helpers, and Aurora/Sunset/Lagoon/Rainbow presets |
-| `yunzii_light/perkey_ui.py` | **Per-key colors** editor: canvas, selected-key palette/hex, presets, read-back/save/discard states |
+| `yunzii_light/perkey.py` | 85-LED physical mapping, validation, paint/fill helpers, and the 12 gradient presets |
+| `yunzii_light/perkey_ui.py` | **Per-key colors** editor: Select/Paint tools, drag painting, fill-all, hex/brush, 12 presets, read-back/save/discard states |
 | `yunzii_light/lcd_protocol.py` | Validated 160 × 96 LCD packet builders for clock, page, picture, GIF, and delete |
 | `yunzii_light/lcd_device.py` | Echo-checked LCD transport with bounded retries and settling delays |
 | `yunzii_light/lcd_image.py` | Still/GIF loading, fit modes, rotation, sampling, and RGB565 conversion |

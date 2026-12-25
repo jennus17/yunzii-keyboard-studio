@@ -13,7 +13,7 @@ from .colorutil import hex_to_hsv, hsv_to_rgb, palette_hsv, parse_hex, state_hex
 from .constants import PALETTE, LightState
 from .indicator_status import IndicatorState
 
-WIDTH, HEIGHT = 1040, 752
+WIDTH, HEIGHT = 1040, 810
 
 BG = "#070B12"
 CARD = "#0D1725"
@@ -29,8 +29,10 @@ DANGER = "#FF9299"
 
 PREVIEW_CARD = (20, 86, 642, 518)
 SIDE_CARD = (654, 86, 1020, 518)
-PALETTE_CARD = (20, 530, 1020, 684)
+PALETTE_CARD = (20, 530, 1020, 738)
 KEY_LEFT, KEY_TOP, KEY_UNIT = 50, 139, 33.0
+PRESET_COLUMNS, PRESET_WIDTH, PRESET_GAP = 6, 150, 10
+PRESET_TOP, PRESET_HEIGHT, PRESET_ROW_GAP = 562, 44, 8
 
 ROW_X = (703, 762, 821, 880, 939)
 ROW_Y = (294, 350)
@@ -52,6 +54,9 @@ class PerkeyDialog:
         self._on_close = on_close
         self._closed = False
         self._selected_key = 0
+        self._tool = "select"
+        self._dragging = False
+        self._drag_last_key: int | None = None
         self._busy = bool(getattr(app, "perkey_busy", False))
         self._message = ""
         self._message_error = False
@@ -95,6 +100,8 @@ class PerkeyDialog:
         )
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Button-1>", self._on_press)
+        self.canvas.bind("<B1-Motion>", self._on_drag)
+        self.canvas.bind("<ButtonRelease-1>", self._on_release)
         self.canvas.bind("<Motion>", self._on_motion)
         self.canvas.bind("<Leave>", self._on_leave)
 
@@ -141,6 +148,10 @@ class PerkeyDialog:
     @property
     def selected_key(self) -> int:
         return self._selected_key
+
+    @property
+    def tool(self) -> str:
+        return self._tool
 
     @property
     def dirty(self) -> bool:
@@ -249,7 +260,33 @@ class PerkeyDialog:
         if color != (0, 0, 0):
             self._brush = color
 
+    def _brush_label(self) -> str:
+        if self._brush == (0, 0, 0):
+            return "Lights off"
+        for named in PALETTE:
+            hue, saturation = palette_hsv(named)
+            if self._brush == (hue, saturation, 245):
+                return "Orange" if named.name == "Tangerine" else named.name
+        return "Custom color"
+
     # ----- editing actions ------------------------------------------------
+
+    def set_tool(self, tool: str) -> bool:
+        """Switch between selecting a key and painting directly on the canvas."""
+        if tool not in ("select", "paint") or not self._can_edit():
+            return False
+        if tool != self._tool:
+            self._tool = tool
+            self._dragging = False
+            self._drag_last_key = None
+            self._hex_error = ""
+            self._message = ""
+            self._message_error = False
+            if tool == "select":
+                self._adopt_brush()
+            self._refresh_hex(force=True)
+            self._redraw()
+        return True
 
     def select_key(self, index: int) -> bool:
         if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(perkey.KEYS):
@@ -261,22 +298,53 @@ class PerkeyDialog:
         self._redraw()
         return True
 
-    def _paint(self, color: perkey.HSVColor) -> bool:
-        if not self._can_edit():
+    def _paint_at(self, index: int, color: perkey.HSVColor) -> bool:
+        if not self._can_edit() or not 0 <= index < len(perkey.KEYS):
             return False
-        self._draft = perkey.paint_key(self._draft, self._selected_key, color)
-        self._brush = tuple(color)  # type: ignore[assignment]
+        triple = tuple(color)
+        self._draft = perkey.paint_key(self._draft, index, triple)
+        self._selected_key = index
+        self._brush = triple  # type: ignore[assignment]
         self._message = ""
         self._message_error = False
+        self._hex_error = ""
         self._refresh_hex(force=True)
         self._redraw()
         return True
+
+    def _paint(self, color: perkey.HSVColor) -> bool:
+        return self._paint_at(self._selected_key, color)
 
     def _choose_palette(self, index: int) -> None:
         if not 0 <= index < len(PALETTE):
             return
         hue, saturation = palette_hsv(PALETTE[index])
-        self._paint((hue, saturation, 245))
+        color = (hue, saturation, 245)
+        if self._tool == "paint":
+            if not self._can_edit():
+                return
+            self._brush = color
+            self._message = f"{self._brush_label()} is now your brush. Click or drag across keys to paint."
+            self._message_error = False
+            self._hex_error = ""
+            self._refresh_hex(force=True)
+            self._redraw()
+        else:
+            self._paint(color)
+
+    def _fill_all(self) -> None:
+        if not self._can_edit():
+            return
+        self._draft = perkey.fill_colors(self._draft, self._brush)
+        color = state_hex(*self._brush)
+        if hsv_to_rgb(*self._brush) == (0, 0, 0):
+            self._message = "Filled all 81 keys with off in the draft. Save to keep it."
+        else:
+            self._message = f"Filled all 81 keys with {color} in the draft. Save to keep it."
+        self._message_error = False
+        self._hex_error = ""
+        self._refresh_hex(force=True)
+        self._redraw()
 
     def _choose_preset(self, index: int) -> None:
         if not self._can_edit() or not 0 <= index < len(perkey.PRESET_NAMES):
@@ -296,6 +364,7 @@ class PerkeyDialog:
         self._brush = (0, 0, 0)
         self._message = "Cleared this key in the draft. Save to keep it."
         self._message_error = False
+        self._hex_error = ""
         self._refresh_hex(force=True)
         self._redraw()
 
@@ -306,6 +375,7 @@ class PerkeyDialog:
         self._brush = (0, 0, 0)
         self._message = "The draft is blank. Save to turn the LEDs off."
         self._message_error = False
+        self._hex_error = ""
         self._refresh_hex(force=True)
         self._redraw()
 
@@ -350,6 +420,12 @@ class PerkeyDialog:
             self._clear_key()
         elif action == "clear_all":
             self._clear_all()
+        elif action == "fill_all":
+            self._fill_all()
+        elif action == "tool:select":
+            self.set_tool("select")
+        elif action == "tool:paint":
+            self.set_tool("paint")
         elif action.startswith("palette:"):
             self._choose_palette(int(action.split(":", 1)[1]))
         elif action.startswith("preset:"):
@@ -367,14 +443,38 @@ class PerkeyDialog:
         key = self.key_at_canvas(event.x, event.y)
         if key is not None:
             self.canvas.focus_set()
-            self.select_key(key)
+            if self._tool == "paint" and self._can_edit():
+                self._dragging = True
+                self._drag_last_key = None
+                self._drag_paint(key)
+            else:
+                self.select_key(key)
             return
         for action, box in reversed(list(self.hit_boxes.items())):
             if self._contains(event.x, event.y, box):
                 self._activate(action)
                 return
 
+    def _drag_paint(self, key: int) -> None:
+        if key == self._drag_last_key or not self._can_edit():
+            return
+        self._drag_last_key = key
+        self._paint_at(key, self._brush)
+
+    def _on_drag(self, event: tk.Event) -> None:
+        if not self._dragging:
+            return
+        key = self.key_at_canvas(event.x, event.y)
+        if key is not None:
+            self._drag_paint(key)
+
+    def _on_release(self, _event: tk.Event) -> None:
+        self._dragging = False
+        self._drag_last_key = None
+
     def _on_motion(self, event: tk.Event) -> None:
+        if self._dragging:
+            return
         hover = ""
         if self.key_at_canvas(event.x, event.y) is not None:
             hover = "key"
@@ -399,7 +499,10 @@ class PerkeyDialog:
         try:
             focused = self.window.focus_get() is self.hex_entry
             if force or not focused:
-                hue, saturation, value = perkey.key_color(self._draft, self._selected_key)
+                if self._tool == "paint":
+                    hue, saturation, value = self._brush
+                else:
+                    hue, saturation, value = perkey.key_color(self._draft, self._selected_key)
                 self._hex_var.set(state_hex(hue, saturation, value))
             editable = self._can_edit()
             self.hex_entry.configure(state="normal" if editable else "disabled")
@@ -424,6 +527,13 @@ class PerkeyDialog:
             self._redraw()
             return "break"
         self._hex_error = ""
+        if self._tool == "paint":
+            self._brush = tuple(color)  # type: ignore[assignment]
+            self._message = "Brush updated. Click or drag across keys to paint."
+            self._message_error = False
+            self._refresh_hex(force=True)
+            self._redraw()
+            return "break"
         self._paint(color)
         self._refresh_hex(force=True)
         self._redraw()
@@ -527,6 +637,25 @@ class PerkeyDialog:
         x1, y1, x2, y2 = PREVIEW_CARD
         rounded(c, x1, y1, x2, y2, 18, fill=CARD, outline=CARD_EDGE, width=1.2, tag=("ui",))
         c.create_text(44, 107, text="LIGHTING CANVAS", anchor="w", fill=MUTED, font=self.font_overline, tags=("ui",))
+        c.create_text(184, 107, text="TOOL", anchor="w", fill=DIM, font=self.font_overline, tags=("ui",))
+        self._button(
+            "tool:select", "Select", (218, 94, 288, 121),
+            primary=self._tool == "select", enabled=editable, small=True,
+        )
+        self._button(
+            "tool:paint", "Paint", (294, 94, 358, 121),
+            primary=self._tool == "paint", enabled=editable, small=True,
+        )
+        if self._tool == "paint":
+            rgb = hsv_to_rgb(*self._brush)
+            if max(rgb) > 0:
+                c.create_oval(379, 102, 389, 112, fill=rgb_hex(rgb), outline="#9CC1DC", width=1, tags=("ui",))
+            else:
+                c.create_oval(379, 102, 389, 112, fill="#151F2E", outline="#3A4B62", width=1, tags=("ui",))
+            c.create_text(396, 107, text="BRUSH", anchor="w", fill=MUTED, font=self.font_overline, tags=("ui",))
+            value_x = 396 + self.font_overline.measure("BRUSH ")
+            c.create_text(value_x, 107, text=state_hex(*self._brush), anchor="w",
+                          fill=DIM if max(rgb) == 0 else ACCENT_TEXT, font=self.font_overline, tags=("ui",))
         c.create_text(618, 107, text="81 KEYS  ·  85 LEDS", anchor="e", fill=DIM, font=self.font_overline, tags=("ui",))
         state = LightState(effect=perkey.PERKEY_EFFECT)
         draw_keyboard(
@@ -534,8 +663,12 @@ class PerkeyDialog:
             knob_percent=None, indicators=IndicatorState(), key_colors=self._draft,
             selected_key=self._selected_key if editable or self._loaded else None,
         )
-        c.create_text(44, 424, text="Click a key to select it, then choose a color on the right.", anchor="w",
-                      fill=MUTED, font=self.font_small, tags=("ui",))
+        if self._tool == "paint":
+            hint = "Painting: click a key or drag across keys. Pick a palette color to change the brush."
+        else:
+            hint = "Click a key to select it, or choose Paint and drag across keys."
+        c.create_text(44, 424, text=hint, anchor="w", fill=ACCENT_TEXT if self._tool == "paint" else MUTED,
+                      font=self.font_small, tags=("ui",))
         count = sum(1 for i in range(len(perkey.KEYS)) if perkey.key_color(self._draft, i) != (0, 0, 0))
         c.create_text(44, 449, text=f"{count:02d} of 81 keys painted", anchor="w", fill=DIM,
                       font=self.font_small, tags=("ui",))
@@ -574,10 +707,13 @@ class PerkeyDialog:
     def _render_sidebar(self, editable: bool) -> None:
         c = self.canvas
         rounded(c, *SIDE_CARD, 18, fill=CARD, outline=CARD_EDGE, width=1.2, tag=("ui",))
-        c.create_text(678, 108, text="SELECTED KEY", anchor="w", fill=MUTED, font=self.font_overline, tags=("ui",))
-        c.create_text(678, 119, text=perkey.KEY_NAMES[self._selected_key], anchor="nw", fill=TEXT,
+        painting = self._tool == "paint"
+        heading = "PAINT BRUSH" if painting else "SELECTED KEY"
+        title = self._brush_label() if painting else perkey.KEY_NAMES[self._selected_key]
+        c.create_text(678, 108, text=heading, anchor="w", fill=MUTED, font=self.font_overline, tags=("ui",))
+        c.create_text(678, 119, text=title, anchor="nw", fill=TEXT,
                       font=("Segoe UI", 20, "bold"), tags=("ui",))
-        color = perkey.key_color(self._draft, self._selected_key)
+        color = self._brush if painting else perkey.key_color(self._draft, self._selected_key)
         rgb = hsv_to_rgb(*color)
         hex_value = state_hex(*color)
         chip_x, chip_y = 964, 139
@@ -591,7 +727,8 @@ class PerkeyDialog:
                       fill=MUTED if hex_value != "#000000" else DIM, font=self.font_label, tags=("ui",))
 
         c.create_text(678, 190, text="HEX COLOR", anchor="w", fill=MUTED, font=self.font_overline, tags=("ui",))
-        c.create_text(838, 190, text="Enter to paint", anchor="e", fill=DIM, font=self.font_small, tags=("ui",))
+        c.create_text(838, 190, text="Enter to set brush" if painting else "Enter to paint",
+                      anchor="e", fill=DIM, font=self.font_small, tags=("ui",))
         edge = DANGER if self._hex_error else ("#4D6B8E" if editable else "#243449")
         rounded(c, *HEX_BOX, 8, fill=DEEP, outline=edge, width=1.2, tag=("ui",))
 
@@ -617,8 +754,13 @@ class PerkeyDialog:
             c.create_text(px, py + 23, text=("Orange" if named.name == "Tangerine" else named.name), anchor="center",
                           fill=MUTED if editable else DIM, font=("Segoe UI", 7), tags=("ui",))
 
-        self._button("clear_key", "Clear this key", (678, 418, 998, 458), enabled=editable, small=True)
-        c.create_text(678, 474, text="Click a key, then a palette color to paint it.",
+        self._button("clear_key", "Clear this key", (678, 418, 832, 458), enabled=editable, small=True)
+        self._button("fill_all", "Fill all keys", (842, 418, 996, 458), enabled=editable, small=True)
+        if painting:
+            side_hint = "Click or drag across keys to paint. Release the mouse to finish a stroke."
+        else:
+            side_hint = "Select a key, then a palette color to paint it. Use Paint for freehand."
+        c.create_text(678, 474, text=side_hint,
                       anchor="nw", width=318, fill=DIM, font=self.font_small, tags=("ui",))
 
     def _render_palettes(self, editable: bool) -> None:
@@ -628,8 +770,10 @@ class PerkeyDialog:
         c.create_text(996, 548, text="Apply a gradient across all 81 keys", anchor="e", fill=DIM,
                       font=self.font_small, tags=("ui",))
         for index, name in enumerate(perkey.PRESET_NAMES):
-            x1 = 44 + index * 148
-            box = (x1, 562, x1 + 138, 606)
+            row, col = divmod(index, PRESET_COLUMNS)
+            x1 = 44 + col * (PRESET_WIDTH + PRESET_GAP)
+            y1 = PRESET_TOP + row * (PRESET_HEIGHT + PRESET_ROW_GAP)
+            box = (x1, y1, x1 + PRESET_WIDTH, y1 + PRESET_HEIGHT)
             colors = perkey.preset_colors(name)
             selected = tuple(self._draft) == tuple(colors)
             hovered = editable and self._hover == f"preset:{index}"
@@ -641,20 +785,22 @@ class PerkeyDialog:
                 if not editable and not selected:
                     dot_color = (66, 80, 100)
                 dx = x1 + 20 + dot_i * 11
-                c.create_oval(dx - 5, 579, dx + 5, 589, fill=rgb_hex(dot_color), outline="", tags=("ui",))
-            c.create_text(x1 + 69, 584.5, text=name, anchor="w", fill=TEXT if (editable or selected) else MUTED,
+                cy = y1 + PRESET_HEIGHT / 2
+                c.create_oval(dx - 5, cy - 5, dx + 5, cy + 5, fill=rgb_hex(dot_color), outline="", tags=("ui",))
+            c.create_text(x1 + 69, y1 + PRESET_HEIGHT / 2 + 0.5, text=name, anchor="w",
+                          fill=TEXT if (editable or selected) else MUTED,
                           font=self.font_label, tags=("ui",))
             if editable:
                 self.hit_boxes[f"preset:{index}"] = box
 
-        c.create_line(44, 622, 996, 622, fill="#1F3045", width=1, tags=("ui",))
+        c.create_line(44, 676, 996, 676, fill="#1F3045", width=1, tags=("ui",))
         status, status_color = self._status_line(editable)
-        c.create_text(44, 639, text=status, anchor="w", fill=status_color if editable or self._message_error else MUTED,
+        c.create_text(44, 693, text=status, anchor="w", fill=status_color if editable or self._message_error else MUTED,
                       font=self.font_body, tags=("ui",))
         if self._hex_error:
-            c.create_text(44, 661, text=self._hex_error, anchor="w", fill=DANGER, font=self.font_small, tags=("ui",))
+            c.create_text(44, 716, text=self._hex_error, anchor="w", fill=DANGER, font=self.font_small, tags=("ui",))
         else:
-            c.create_text(44, 661, text="Edits stay on this PC until you press Save to keyboard.",
+            c.create_text(44, 716, text="Edits stay on this PC until you press Save to keyboard.",
                           anchor="w", fill=DIM, font=self.font_small, tags=("ui",))
 
     def _status_line(self, editable: bool) -> tuple[str, str]:
@@ -673,12 +819,12 @@ class PerkeyDialog:
 
     def _render_footer(self, editable: bool) -> None:
         c = self.canvas
-        c.create_text(24, 718, text="Your mix is stored on the keyboard, not on this PC.", anchor="w",
+        c.create_text(24, 773, text="Your mix is stored on the keyboard, not on this PC.", anchor="w",
                       fill=DIM, font=self.font_small, tags=("ui",))
-        self._button("clear_all", "Clear all", (488, 698, 588, 738), enabled=editable, small=True)
-        self._button("discard", "Discard edits", (600, 698, 728, 738), enabled=not self._busy and (self.dirty or bool(self._message)), small=True)
-        self._button("save", "Save to keyboard", (740, 698, 900, 738), primary=True, enabled=editable)
-        self._button("done", "Done", (912, 698, 1018, 738), enabled=not self._busy)
+        self._button("clear_all", "Clear all", (488, 752, 588, 792), enabled=editable, small=True)
+        self._button("discard", "Discard edits", (600, 752, 728, 792), enabled=not self._busy and (self.dirty or bool(self._message)), small=True)
+        self._button("save", "Save to keyboard", (740, 752, 900, 792), primary=True, enabled=editable)
+        self._button("done", "Done", (912, 752, 1018, 792), enabled=not self._busy)
 
     # ----- lifecycle ------------------------------------------------------
 
@@ -712,6 +858,7 @@ class PerkeyDialog:
         if self._closed:
             return
         self._closed = True
+        self._dragging = False
         try:
             self.hex_entry.destroy()
         except Exception:
