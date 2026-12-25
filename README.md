@@ -11,9 +11,11 @@ shortcuts**.
 with a live keyboard canvas, hex and palette colors, gradient presets, and
 save/read-back. Per-key lighting is not available in the stock firmware, so
 the window is read-only on an unmodified keyboard. Version 1.6 includes an
-**optional, unofficial hybrid firmware candidate** that adds this capability;
-it has been compiled and checked statically but **not yet tested on physical
-hardware**. See [Per-key colors](#per-key-colors-optional-hybrid-firmware).
+**optional, unofficial hybrid firmware candidate** that adds this capability.
+It has been flashed for initial hardware bring-up: the app identified the
+hybrid and read back its 85-LED buffer. Painting, saving, and persistence
+across a power cycle are still awaiting full physical validation.
+See [Per-key colors](#per-key-colors-optional-hybrid-firmware).
 All the stock lighting, LCD, shortcut, tray, startup, and volume features keep
 working without flashing anything.
 
@@ -115,9 +117,11 @@ the window opens with a `STOCK FIRMWARE · READ ONLY` notice and cannot save
 anything. It never pretends to paint keys that the firmware cannot address.
 The optional hybrid firmware build is in
 [`firmware/yunzii-b75-pro-max-hybrid-v1.0.0`](firmware/yunzii-b75-pro-max-hybrid-v1.0.0).
-It compiles cleanly and has unit/protocol coverage, but is **not flashed or
-validated on a physical keyboard**. Flashing is optional, third-party, and at
-your own risk. If you install it, the window identifies it with a green
+It compiles cleanly and has unit/protocol coverage. Initial bring-up on one
+physical keyboard confirmed the USB connection, VIA `0x0009`, the hybrid
+capability probe, and readback of the 85-LED buffer. Painting, saving, and a
+power-cycle persistence test have **not** yet been fully validated. Flashing
+is optional, third-party, and at your own risk. If you install it, the window identifies it with a green
 `HYBRID FIRMWARE · 85 LEDS` badge.
 
 With a detected hybrid keyboard:
@@ -369,12 +373,16 @@ On the development machine:
   VialRGB raw-HID framing, simulated-device transfers, readback verification,
   stock-firmware refusal path, and the main-window integration are covered by
   automated unit, protocol, service, and Tk UI tests. The optional hybrid
-  firmware **compiles** and was checked statically. It was **not flashed to the
-  development keyboard and no physical per-key lighting result is claimed**.
-  Per-key hardware persistence is therefore unverified. The stock firmware
+  firmware **compiles** and was checked statically, then flashed to a physical
+  B75 PRO MAX for initial bring-up. The app detected VIA `0x0009` and the
+  hybrid's 85-LED readback through the packaged build. Per-key painting, save
+  to EEPROM, and power-cycle persistence have **not** been validated on
+  hardware; treat those features as experimental. The stock firmware
   verification from earlier releases above remains the hardware-tested path.
-- The single-file v1.6.0 executable (`YunziiKeyboardStudio.exe`) is built with
-  PyInstaller and smoke-tested. Version 1.5 renamed the window title and UI copy
+- The single-file v1.6.1 executable (`YunziiKeyboardStudio.exe`) is built with
+  PyInstaller and smoke-tested. Version 1.6.1 fixes the v1.6.0 executable's
+  missing Windows HID backend. The build now verifies that the real `hidapi`
+  module imports before packaging. Version 1.5 renamed the window title and UI copy
   to **Yunzii Keyboard Studio** and added live status lights to the keyboard
   preview. Version 1.5.1 fixed the CAPS indicator staying lit by polling
   Windows' persistent Caps Lock toggle state. Existing settings and startup
@@ -406,7 +414,7 @@ preview reports volume as unavailable.
 | “Connect via USB-C to customize” while the dongle is attached | This is expected: the wireless receiver cannot change lighting or the LCD. Plug a USB-C **data** cable into the PC and keyboard. |
 | “Looking for a compatible wired keyboard…” with a cable attached | Try another USB port/cable, make sure the keyboard is in wired mode, close other VIA/QMK or Yunzii web tools, and press **F5**. |
 | “Found a lighting interface, but it did not answer” | Another program may hold the raw HID channel; close it, disconnect/reconnect, press **F5**. Alternatively the keyboard's firmware may not match stock VIA. |
-| “HID support is unavailable” | Reinstall the packaged app, or from source run `python -m pip install -r requirements.txt`. |
+| “HID support isn’t installed” | Use the latest packaged app (v1.6.1 or newer). If running from source, use a clean virtual environment and run `python -m pip install -r requirements.txt`; don’t install the unrelated legacy `hid` package alongside `hidapi`. |
 | Pattern changed but colors look the same | Select a color-aware mode such as **Solid color** or **Breathing**, raise **Brightness**, and try a saturated color. Some effects ignore hue. |
 | Saved look did not survive a power cycle | Press **Save to keyboard** while connected and wait for the saved confirmation. Plain live changes are not persistent. |
 | Send to LCD does nothing or reports a connection problem | Confirm the status pill says **Connected · wired USB**, keep the cable connected, close other keyboard tools, and try again. LCD transfers are unavailable on the 2.4G receiver. |
