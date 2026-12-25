@@ -11,6 +11,10 @@ from pathlib import Path
 from . import APP_NAME, __version__
 from .app import LightStudioApp
 from .service import LightService
+from .settings import MemorySettingsStore, SettingsStore, default_settings_path
+from .startup import MemoryStartup, RegistryStartup
+from .tray import TrayIcon
+from .volume import WindowsMasterVolume
 
 
 def _resource_path(relative: str) -> Path:
@@ -62,6 +66,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="preview the app with a simulated keyboard; never talks to USB hardware",
     )
+    parser.add_argument(
+        "--minimized",
+        action="store_true",
+        help="start in the notification area when the system tray is available",
+    )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return parser
 
@@ -77,13 +86,36 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     _load_icon(root)
     service = LightService(demo=args.demo)
+    volume = WindowsMasterVolume() if sys.platform == "win32" else None
     try:
-        app = LightStudioApp(root, service)
+        if args.demo:
+            # Demo mode is a safe sandbox: preferences changed during a demo
+            # don't alter the real app's Windows startup or saved settings.
+            settings_store = MemorySettingsStore()
+            startup_manager = MemoryStartup()
+        else:
+            settings_store = SettingsStore(default_settings_path())
+            startup_manager = RegistryStartup() if sys.platform == "win32" else None
+        tray_factory = lambda enqueue: TrayIcon(enqueue, _resource_path("assets/icon.ico"))
+        app = LightStudioApp(
+            root,
+            service,
+            settings_store=settings_store,
+            tray_factory=tray_factory,
+            volume_provider=volume,
+            startup_manager=startup_manager,
+        )
     except Exception:
         service.close(timeout=0.2)
+        if volume is not None:
+            volume.close()
         root.destroy()
         raise
-    app.start()
+    try:
+        app.start(start_hidden=args.minimized)
+    except Exception:
+        app.close()
+        raise
     try:
         root.mainloop()
     except KeyboardInterrupt:

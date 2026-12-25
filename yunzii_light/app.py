@@ -8,7 +8,7 @@ import time
 import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import messagebox
-from typing import Any
+from typing import Any, Callable
 
 from . import APP_NAME
 from .art import DYN_TAG, blend, draw_keyboard, pattern_markup, rgb_hex, rounded
@@ -21,6 +21,7 @@ from .constants import (
     LightState,
 )
 from .service import LightService
+from .settings import MemorySettingsStore, SettingsStore
 
 WIDTH = 1180
 HEIGHT = 756
@@ -76,12 +77,43 @@ SPEED_TRACK = [blend("#1B2A3E", ACCENT, i / 35) for i in range(36)]
 
 
 class LightStudioApp:
-    def __init__(self, root: tk.Tk, service: LightService):
+    def __init__(
+        self,
+        root: tk.Tk,
+        service: LightService,
+        *,
+        settings_store: SettingsStore | None = None,
+        tray_factory: Callable[[Callable[[str], None]], Any] | None = None,
+        volume_provider: Any = None,
+        startup_manager: Any = None,
+    ):
         self.root = root
         self.service = service
         self.demo = service.demo
         self._started = False
         self._closing = False
+        self._hidden = False
+
+        self._settings_store = settings_store if settings_store is not None else MemorySettingsStore()
+        self.settings = self._settings_store.load()
+        self._settings_error = ""
+        self._tray_factory = tray_factory
+        self._tray: Any = None
+        self._tray_ready = False
+        self._tray_error = ""
+        self._tray_commands: queue.Queue[str] = queue.Queue()
+        self.volume_provider = volume_provider
+        self._volume_reading: Any = None
+        self._volume_after_id: str | None = None
+        self._startup_manager = startup_manager
+        self._startup_error = ""
+        self._settings_dialog: Any = None
+        self._display_editor: Any = None
+        if self._startup_manager is not None:
+            try:
+                self.settings.start_with_windows = bool(self._startup_manager.is_enabled())
+            except Exception as exc:
+                self._startup_error = str(exc)
 
         self.mode = "scanning"
         self.reason = ""
@@ -108,6 +140,7 @@ class LightStudioApp:
         self._hover_action: str | None = None
         self._hit_controls: list[tuple[float, float, float, float, str, bool]] = []
         self._hit_preview: list[tuple[float, float, float, float, str, bool]] = []
+        self._hit_header: list[tuple[float, float, float, float, str, bool]] = []
         self._hex_error = ""
         self._hex_syncing = False
 
@@ -151,6 +184,7 @@ class LightStudioApp:
         self.canvas.bind("<Leave>", self._on_leave)
         self.root.bind("<Control-s>", self._on_save_hotkey)
         self.root.bind("<F5>", self._on_rescan_hotkey)
+        self.root.bind("<Unmap>", self._on_root_unmap)
         self.root.protocol("WM_DELETE_WINDOW", self._on_window_close)
 
         self._draw_frame()
@@ -168,18 +202,33 @@ class LightStudioApp:
         y = max(0, (sh - HEIGHT) // 2 - 16)
         self.root.geometry(f"{WIDTH}x{HEIGHT}+{x}+{y}")
 
-    def start(self) -> None:
+    def start(self, *, start_hidden: bool = False) -> None:
         if self._started:
             return
         self._started = True
         self.service.start()
+        if self._tray_factory is not None and self._tray is None:
+            try:
+                tray = self._tray_factory(self._tray_commands.put)
+                self._tray = tray
+                started = tray.start()
+                self._tray_ready = bool(started) if started is not None else bool(getattr(tray, "running", True))
+            except Exception as exc:
+                self._tray_error = str(exc)
+                self._tray = None
+                self._tray_ready = False
+        if start_hidden and self._tray_ready:
+            self.hide_to_tray()
         self._poll_after_id = self.root.after(30, self._poll_events)
+        if not self._hidden and self.volume_provider is not None:
+            self._poll_volume()
 
     def close(self) -> None:
         if self._closing:
             return
         self._closing = True
-        for attr in ("_poll_after_id", "_anim_after_id", "_flush_after_id", "_toast_after_id"):
+        self._close_dialogs()
+        for attr in ("_poll_after_id", "_anim_after_id", "_flush_after_id", "_toast_after_id", "_volume_after_id"):
             after_id = getattr(self, attr)
             if after_id is not None:
                 try:
@@ -187,6 +236,18 @@ class LightStudioApp:
                 except tk.TclError:
                     pass
                 setattr(self, attr, None)
+        tray, self._tray = self._tray, None
+        self._tray_ready = False
+        if tray is not None:
+            try:
+                tray.stop()
+            except Exception:
+                pass
+        if self.volume_provider is not None:
+            try:
+                self.volume_provider.close()
+            except Exception:
+                pass
         try:
             self.service.close(timeout=1.5)
         finally:
@@ -195,7 +256,77 @@ class LightStudioApp:
             except tk.TclError:
                 pass
 
+    def _close_dialogs(self) -> None:
+        for attr in ("_settings_dialog", "_display_editor"):
+            dialog = getattr(self, attr)
+            if dialog is not None:
+                try:
+                    dialog.close()
+                except Exception:
+                    setattr(self, attr, None)
+
+    def hide_to_tray(self) -> bool:
+        if self._closing or not self._tray_ready:
+            return False
+        self._close_dialogs()
+        try:
+            self.root.withdraw()
+        except tk.TclError:
+            return False
+        self._hidden = True
+        if self._volume_after_id is not None:
+            try:
+                self.root.after_cancel(self._volume_after_id)
+            except tk.TclError:
+                pass
+            self._volume_after_id = None
+        self._sync_animation()
+        return True
+
+    def show_window(self) -> None:
+        if self._closing:
+            return
+        if self._hidden:
+            self._hidden = False
+            try:
+                self.root.deiconify()
+                self.root.lift()
+                self.root.focus_force()
+            except tk.TclError:
+                pass
+            self._redraw_header()
+            self._redraw_controls()
+            self._redraw_preview()
+            self._sync_animation()
+            if self._started and self.volume_provider is not None and self._volume_after_id is None:
+                self._poll_volume()
+
+    def _on_root_unmap(self, _event: Any = None) -> None:
+        if self._closing or self._hidden or not self.settings.minimize_to_tray or not self._tray_ready:
+            return
+        try:
+            self.root.after(0, self._maybe_hide_if_minimized)
+        except tk.TclError:
+            pass
+
+    def _maybe_hide_if_minimized(self) -> None:
+        if self._closing or self._hidden or not self.settings.minimize_to_tray or not self._tray_ready:
+            return
+        try:
+            if str(self.root.state()) == "iconic":
+                self.hide_to_tray()
+        except tk.TclError:
+            pass
+
     def _on_window_close(self) -> None:
+        if not self._closing and self.settings.close_to_tray and self._tray_ready:
+            self.hide_to_tray()
+            return
+        self._request_exit()
+
+    def _request_exit(self) -> None:
+        if self._closing:
+            return
         if self.saving:
             messagebox.showinfo(APP_NAME, "Still saving your lighting settings. Try again in a moment.", parent=self.root)
             return
@@ -253,6 +384,14 @@ class LightStudioApp:
                     changed_saved = True
         except queue.Empty:
             pass
+        try:
+            while True:
+                command = self._tray_commands.get_nowait()
+                self._handle_tray_command(str(command))
+                if self._closing:
+                    return
+        except queue.Empty:
+            pass
         if changed_status:
             self._sync_hex_entry()
             self._redraw_header()
@@ -261,7 +400,49 @@ class LightStudioApp:
             self._sync_animation()
         elif changed_saved:
             self._redraw_controls()
+        if self._closing:
+            return
         self._poll_after_id = self.root.after(32, self._poll_events)
+
+    def _handle_tray_command(self, command: str) -> None:
+        if command == "show":
+            self.show_window()
+        elif command == "editor":
+            self.show_window()
+            self.open_display_editor()
+        elif command == "settings":
+            self.show_window()
+            self.open_settings()
+        elif command == "quit":
+            self.show_window()
+            self._request_exit()
+
+    def _poll_volume(self) -> None:
+        self._volume_after_id = None
+        if self._closing or self._hidden or self.volume_provider is None:
+            return
+        reading = None
+        try:
+            reading = self.volume_provider.read()
+        except Exception:
+            reading = None
+        if reading != self._volume_reading:
+            self._volume_reading = reading
+            self._redraw_preview()
+        if self._closing or self._hidden:
+            return
+        try:
+            self._volume_after_id = self.root.after(350, self._poll_volume)
+        except tk.TclError:
+            self._volume_after_id = None
+
+    def _knob_percent(self) -> float | None:
+        if not self.settings.show_volume or self._volume_reading is None:
+            return None
+        return float(self._volume_reading.percent)
+
+    def _knob_muted(self) -> bool:
+        return bool(self.settings.show_volume and self._volume_reading is not None and self._volume_reading.muted)
 
     def _handle_status(self, event: dict[str, Any]) -> None:
         previous = self.mode
@@ -400,6 +581,121 @@ class LightStudioApp:
                 pass
             self._toast_after_id = None
         self._toast = None
+
+    # ---- preferences, display editor and system integration ----------------
+
+    @property
+    def tray_ready(self) -> bool:
+        return self._tray_ready
+
+    @property
+    def startup_available(self) -> bool:
+        return self._startup_manager is not None
+
+    @property
+    def volume_available(self) -> bool:
+        return self.volume_provider is not None
+
+    def setting_row_enabled(self, key: str) -> bool:
+        if key in ("close_to_tray", "minimize_to_tray"):
+            return self._tray_ready
+        if key in ("start_with_windows", "start_minimized"):
+            return self._startup_manager is not None
+        if key == "show_volume":
+            return self.volume_provider is not None
+        return False
+
+    def _persist_settings(self) -> bool:
+        try:
+            self._settings_store.save(self.settings)
+            self._settings_error = ""
+            return True
+        except Exception as exc:
+            self._settings_error = f"Settings couldn't be saved: {exc}"
+            return False
+
+    def toggle_setting(self, key: str) -> str | None:
+        """Toggle one Settings row, returning a human-readable error on failure."""
+        if key not in ("close_to_tray", "minimize_to_tray", "start_with_windows", "start_minimized", "show_volume"):
+            raise KeyError(key)
+        if not self.setting_row_enabled(key):
+            return "This option isn't available right now."
+        desired = not bool(getattr(self.settings, key))
+        if key == "start_with_windows":
+            try:
+                self._startup_manager.set_enabled(desired, minimized=self.settings.start_minimized)
+            except Exception as exc:
+                return str(exc) or "Windows startup couldn't be changed."
+        elif key == "start_minimized":
+            if self.settings.start_with_windows:
+                try:
+                    self._startup_manager.set_enabled(True, minimized=desired)
+                except Exception as exc:
+                    return str(exc) or "Windows startup couldn't be changed."
+        setattr(self.settings, key, desired)
+        self._persist_settings()
+        if key == "show_volume":
+            self._redraw_preview()
+        return None
+
+    def set_display_legend(self, index: int, text: object) -> str:
+        from .layout import KEYS
+
+        clean = self.settings.display.set_legend(index, text, KEYS[index][5])
+        self._persist_settings()
+        self._redraw_preview()
+        return clean
+
+    def set_display_color(self, index: int, color: object) -> str | None:
+        normalized = self.settings.display.set_color(index, color)
+        self._persist_settings()
+        self._redraw_preview()
+        return normalized
+
+    def clear_display_key(self, index: int) -> None:
+        self.settings.display.clear_key(index)
+        self._persist_settings()
+        self._redraw_preview()
+
+    def reset_display(self) -> None:
+        self.settings.display.clear()
+        self._persist_settings()
+        self._redraw_preview()
+
+    def _dialog_closed(self, kind: str, dialog: Any) -> None:
+        attr = "_settings_dialog" if kind == "settings" else "_display_editor"
+        if getattr(self, attr) is dialog:
+            setattr(self, attr, None)
+
+    def open_settings(self) -> None:
+        if self._closing:
+            return
+        if self._settings_dialog is not None:
+            try:
+                self._settings_dialog.bring_to_front()
+                return
+            except Exception:
+                self._settings_dialog = None
+        from .settings_ui import SettingsDialog
+
+        self._settings_dialog = SettingsDialog(
+            self.root, self, on_close=lambda dialog: self._dialog_closed("settings", dialog)
+        )
+
+    def open_display_editor(self) -> None:
+        if self._closing:
+            return
+        if self._display_editor is not None:
+            try:
+                self._display_editor.bring_to_front()
+                return
+            except Exception:
+                self._display_editor = None
+        from .display_editor import DisplayEditor
+
+        self._display_editor = DisplayEditor(
+            self.root, self, on_close=lambda dialog: self._dialog_closed("editor", dialog)
+        )
 
     def _on_pattern(self, index: int) -> None:
         if not self._is_connected():
@@ -555,7 +851,7 @@ class LightStudioApp:
     # ---- pointer and keyboard interaction --------------------------------
 
     def _find_hit(self, x: float, y: float) -> tuple[str | None, bool]:
-        for regions in (self._hit_preview, self._hit_controls):
+        for regions in (self._hit_header, self._hit_preview, self._hit_controls):
             for x1, y1, x2, y2, action, enabled in regions:
                 if x1 <= x <= x2 and y1 <= y <= y2:
                     return action, enabled
@@ -572,6 +868,9 @@ class LightStudioApp:
             pass
         repaint_preview = action == "rescan" or old == "rescan"
         repaint_controls = self._is_control_hover(action) or self._is_control_hover(old)
+        repaint_header = action in ("edit_display", "settings") or old in ("edit_display", "settings")
+        if repaint_header:
+            self._redraw_header()
         if repaint_preview and not self._is_animating():
             self._redraw_preview()
         if repaint_controls:
@@ -620,6 +919,10 @@ class LightStudioApp:
             self._on_discard()
         elif action == "rescan":
             self._on_rescan()
+        elif action == "edit_display":
+            self.open_display_editor()
+        elif action == "settings":
+            self.open_settings()
 
     def _on_drag(self, event: Any) -> None:
         if self._drag is not None:
@@ -655,6 +958,7 @@ class LightStudioApp:
             and self.state.effect in ANIMATED_EFFECTS
             and self.state.brightness > 0
             and not self._closing
+            and not self._hidden
         )
 
     def _sync_animation(self) -> None:
@@ -707,6 +1011,19 @@ class LightStudioApp:
         bx = 81 + title_width + 16
         rounded(c, bx, 37, bx + 106, 62, 8, fill="#172334", outline="#2B3D56", width=1, tag=tag)
         c.create_text(bx + 53, 49.5, text="B75 PRO MAX", fill="#B7C8DD", font=FONT_OVERLINE, tags=tag)
+
+        self._hit_header = []
+        button_x = bx + 106 + 14
+        for label, action in (("Edit display", "edit_display"), ("Settings", "settings")):
+            button_w = self._status_font.measure(label) + 26
+            hovered = self._hover_action == action
+            rounded(c, button_x, 35, button_x + button_w, 59, 8,
+                    fill="#17273B" if hovered else "#101A29",
+                    outline="#3B5373" if hovered else "#263950", width=1.1, tag=tag)
+            c.create_text(button_x + button_w / 2, 47, text=label,
+                          fill="#F3F7FD" if hovered else "#C4D3E6", font=self._status_font, tags=tag)
+            self._hit_header.append((button_x, 35, button_x + button_w, 59, action, True))
+            button_x += button_w + 8
 
         label, fg, dot, pill_bg, pill_edge = self._status_appearance()
         text_width = self._status_font.measure(label)
@@ -999,12 +1316,24 @@ class LightStudioApp:
                                 PANEL, (DYN_TAG,), thumb="#FFB37F" if speed_on else None)
         self._hit_preview.append(self._slider_hit(LEFT_X0, LEFT_X1, BRIGHT_Y, "brightness", bright_on))
         self._hit_preview.append(self._slider_hit(LEFT_X0, LEFT_X1, SPEED_Y, "speed", speed_on))
+        if self.settings.show_volume and self.volume_provider is not None:
+            reading = self._volume_reading
+            if reading is None:
+                volume_text, volume_color = "WINDOWS VOLUME  ·  unavailable", TEXT_DIM
+            elif reading.muted:
+                volume_text, volume_color = f"WINDOWS VOLUME  ·  muted  ({reading.percent}%)", "#F1B47E"
+            else:
+                volume_text, volume_color = f"WINDOWS VOLUME  ·  {reading.percent}%", "#BED0E4"
+            c.create_text(52, 389, text=volume_text, anchor="w", fill=volume_color,
+                          font=FONT_OVERLINE, tags=(DYN_TAG,))
         c.create_text(52, 408, text="Illustrative preview  ·  actual LEDs may look different", anchor="w",
                       fill=TEXT_DIM, font=FONT_SMALL, tags=(DYN_TAG,))
 
         now = time.monotonic()
         t = max(0.0, now - self._anim_start) if self._is_animating() else 0.0
-        draw_keyboard(c, KEY_LEFT, KEY_TOP, KEY_UNIT, self.state, t, lit=lit, tag=DYN_TAG, background=PANEL)
+        draw_keyboard(c, KEY_LEFT, KEY_TOP, KEY_UNIT, self.state, t, lit=lit, tag=DYN_TAG, background=PANEL,
+                      display=self.settings.display, knob_percent=self._knob_percent(),
+                      knob_muted=self._knob_muted())
         if not lit:
             self._draw_overlay()
 
