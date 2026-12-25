@@ -1,4 +1,4 @@
-"""Start Light Studio with Windows using the current user's Run key."""
+"""Start Keyboard Studio with Windows using the current user's Run key."""
 
 from __future__ import annotations
 

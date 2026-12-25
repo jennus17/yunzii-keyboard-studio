@@ -1,4 +1,4 @@
-"""Command-line entry point for Yunzii Light Studio."""
+"""Command-line entry point for Yunzii Keyboard Studio."""
 
 from __future__ import annotations
 

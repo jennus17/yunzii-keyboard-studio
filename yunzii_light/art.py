@@ -12,6 +12,7 @@ from typing import Any
 
 from .colorutil import hsv_to_rgb, mix_rgb
 from .constants import PATTERNS, LightState
+from .indicator_status import IndicatorState
 from .layout import KEYS
 
 DYN_TAG = "preview_dyn"
@@ -298,6 +299,7 @@ def draw_keyboard(
     background: str = INPUT_BG,
     knob_percent: float | None = None,
     knob_muted: bool = False,
+    indicators: IndicatorState | None = None,
 ) -> None:
     """Draw the complete keyboard into *canvas*, tagged for easy replacement."""
 
@@ -412,14 +414,48 @@ def draw_keyboard(
                        ky + math.sin(indicator_angle) * (knob_r - 3.2),
                        fill=indicator_color, width=2.5, capstyle="round", tags=(tag,))
 
-    # Tiny decorative indicator ladder between the main block and the nav keys.
-    sx = grid_x + 14.77 * unit
-    sy = grid_y + 2.75 * unit
-    rounded(canvas, sx - 10, sy - 19, sx + 10, sy + 22, 8,
+    # Four status LEDs in the narrow strip between the main block and the
+    # navigation column: CAPS, WIN (firmware Win Lock), 2.4G and BT. The strip
+    # mirrors the real board's top-to-bottom order, with a dot above each
+    # printed label. A true state is lit, false is an unlit LED and None is a
+    # hollow ring, so an unreadable state is never presented as "off".
+    indicators = indicators or IndicatorState()
+    status_lights = (
+        ("CAPS", indicators.caps_lock, "#4ED7AA"),
+        ("WIN", indicators.win_locked, "#F5A45D"),
+        ("2.4G", indicators.link_24g, "#59DB8D"),
+        ("BT", indicators.bluetooth, "#5DA9FF"),
+    )
+    sx = grid_x + 15.25 * unit
+    strip_top = grid_y + 1.29 * unit
+    strip_bottom = grid_y + 4.08 * unit
+    half_w = 10.5
+    rounded(canvas, sx - half_w, strip_top, sx + half_w, strip_bottom, 8,
             fill="#080E17", outline="#1B2B3F", width=1, tag=tag)
-    for offset, colour in ((-11, "#4ED7AA"), (0, "#F5A45D"), (11, "#5DA9FF")):
-        canvas.create_oval(sx - 2.3, sy + offset - 2.3, sx + 2.3, sy + offset + 2.3,
-                           fill=colour, outline="", tags=(tag,))
+    row_height = (strip_bottom - strip_top - 9.0) / 4.0
+    for index, (label, value, colour) in enumerate(status_lights):
+        indicator_tags = (tag, "status_indicator", f"status_{label}")
+        centre_y = strip_top + 4.5 + row_height * (index + 0.5)
+        dot_y = centre_y - 3.4
+        radius = max(2.2, unit * 0.058)
+        if value is True:
+            glow = max(radius + 2.3, unit * 0.15)
+            canvas.create_oval(sx - glow, dot_y - glow, sx + glow, dot_y + glow,
+                               fill=blend("#080E17", colour, 0.24), outline="", tags=indicator_tags)
+            canvas.create_oval(sx - radius, dot_y - radius, sx + radius, dot_y + radius,
+                               fill=colour, outline=blend(colour, "#FFFFFF", 0.3),
+                               width=0.8, tags=indicator_tags)
+            label_fill = blend(colour, "#FFFFFF", 0.55)
+        elif value is False:
+            canvas.create_oval(sx - radius, dot_y - radius, sx + radius, dot_y + radius,
+                               fill="#17263A", outline="#30445D", width=0.8, tags=indicator_tags)
+            label_fill = "#7C8EA5"
+        else:
+            canvas.create_oval(sx - radius, dot_y - radius, sx + radius, dot_y + radius,
+                               fill="#0A1623", outline="#6A839C", width=1.1, tags=indicator_tags)
+            label_fill = "#5E748D"
+        canvas.create_text(sx, centre_y + 5.4, text=label, fill=label_fill,
+                           font=("Segoe UI Semibold", 6), tags=indicator_tags)
 
 
 def pattern_markup(effect: int) -> tuple[str, str]:

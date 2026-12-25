@@ -53,7 +53,7 @@ class ShortcutsDialog:
 
         self.window = tk.Toplevel(parent)
         self.window.withdraw()
-        self.window.title("Fn shortcuts — Yunzii Light Studio")
+        self.window.title("Fn shortcuts — Yunzii Keyboard Studio")
         self.window.configure(bg=BG)
         self.window.resizable(False, False)
         self.window.transient(parent)

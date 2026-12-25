@@ -1,4 +1,4 @@
-"""Generate the Light Studio application icons using Pillow (build-time only)."""
+"""Generate the Keyboard Studio application icons using Pillow (build-time only)."""
 
 from pathlib import Path
 

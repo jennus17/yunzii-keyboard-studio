@@ -1,19 +1,21 @@
-# Yunzii Light Studio
+# Yunzii Keyboard Studio
 
 A focused Windows desktop app for the **YUNZII B75 PRO MAX** keyboard. Control
 the stock RGB lighting — 20 effects, color, brightness, and speed — and
 customize the keyboard's built-in **160 × 96 LCD**: send your own picture or
 GIF, switch its screen, sync its clock, and clear a stored picture or GIF. It
 can also read and customize the keyboard's real **Windows and macOS Fn
-shortcuts**. Version 1.4 adds cancellable, faster GIF transfers and clearer
-screen-specific LCD actions alongside the tray, startup, master-volume, and
-shortcut features from earlier releases.
+shortcuts**. Version 1.5 adds live status lights to the keyboard preview and
+renames the app and executable to **Yunzii Keyboard Studio**. It builds on the
+cancellable, faster GIF transfers and screen-specific LCD actions added in 1.4,
+alongside the tray, startup, master-volume, and shortcut features from earlier
+releases.
 
 The old preview-only keycap editor has been **removed**. Customizing the
 preview's fake keycaps is not the same as customizing the keyboard's LCD. The
 **Customize LCD** window works with the real screen on the keyboard.
 
-![Yunzii Light Studio in demo mode](docs/demo.png)
+![Yunzii Keyboard Studio in demo mode](docs/demo.png)
 
 *Demo mode: an offline simulated keyboard with sandboxed preferences and a
 simulated LCD. Nothing on real hardware changes.*
@@ -22,16 +24,16 @@ simulated LCD. Nothing on real hardware changes.*
 
 **Changing the lighting or the keyboard LCD requires a USB-C cable to the
 PC.** The stock firmware does not expose these controls through the 2.4 GHz
-dongle or Bluetooth. With only the dongle connected, Light Studio detects the
+dongle or Bluetooth. With only the dongle connected, Keyboard Studio detects the
 receiver, shows its battery reading when available, and explains that the
 keyboard needs USB-C. It never sends vendor commands to make a wireless
 lighting or LCD mode work.
 
-![Light Studio detecting the 2.4G receiver and asking for a USB-C connection](docs/usb-required.png)
+![Keyboard Studio detecting the 2.4G receiver and asking for a USB-C connection](docs/usb-required.png)
 
 Plug the keyboard in over USB-C, close any other VIA/QMK configurator or
 Yunzii web tool that may be using the keyboard's raw HID interface, then start
-(or press **F5** in) Light Studio. No drivers, firmware flash, or administrator
+(or press **F5** in) Keyboard Studio. No drivers, firmware flash, or administrator
 rights are needed.
 
 ## Quick start
@@ -68,7 +70,7 @@ and Pillow provide the notification-area icon and LCD image preparation, and
 `pycaw`/`comtypes` read the Windows master volume. Tkinter is included with
 the standard Python Windows installer.
 
-## Using Light Studio
+## Using Keyboard Studio
 
 1. **Connect over USB-C.** The status pill at the top right should show the
    connected keyboard and its VIA protocol version.
@@ -153,7 +155,7 @@ one LCD operation runs at a time.
 ### Customize the Fn shortcuts
 
 Connect over USB-C and click **Fn shortcuts** in the main header (or choose it
-from the tray menu). Light Studio reads the two Fn layers from the keyboard's
+from the tray menu). Keyboard Studio reads the two Fn layers from the keyboard's
 VIA dynamic keymap: **Windows** (layer 1) and **macOS** (layer 3).
 
 ![The Fn shortcuts editor showing the Windows layer](docs/fn-shortcuts.png)
@@ -168,7 +170,7 @@ VIA dynamic keymap: **Windows** (layer 1) and **macOS** (layer 3).
   stray click.
 - Each new assignment is written to the Fn layer, read back to verify it, and
   persists immediately in the keyboard's EEPROM. There is no separate save
-  button. If a write or verification fails, Light Studio rolls back the
+  button. If a write or verification fails, Keyboard Studio rolls back the
   bindings it changed in that click and reports the problem.
 - **Refresh** reads both layers again. **Restore stock** needs a second click
   to confirm, then puts both Fn layers back to the captured factory actions.
@@ -183,11 +185,11 @@ change them.
 
 Open **Settings** from the main header or from the tray menu.
 
-![Light Studio settings](docs/settings.png)
+![Keyboard Studio settings](docs/settings.png)
 
 - **Close to the tray** (on by default): clicking the window's close button
-  keeps Light Studio running in the notification area. Right-click its tray
-  icon and choose **Quit Light Studio** to exit. If the tray is unavailable,
+  keeps Keyboard Studio running in the notification area. Right-click its tray
+  icon and choose **Quit Keyboard Studio** to exit. If the tray is unavailable,
   closing exits normally. If there are unsaved lighting changes when you quit,
   the app asks first. An LCD transfer in progress also prevents quitting.
 - **Minimize to the tray** (off by default): minimizing the window hides its
@@ -207,13 +209,39 @@ Open **Settings** from the main header or from the tray menu.
   100%, turning from the lower left to the lower right. The pointer is muted
   grey while Windows volume is muted, and rests at its upper-right position
   when the master volume is unavailable or the option is off. The caption
-  below the sliders shows the reading. Light Studio only reads the volume —
+  below the sliders shows the reading. Keyboard Studio only reads the volume —
   it never changes or mutes Windows audio. Updates are polled about every
   350 ms; while the window is in the tray, polling and preview animation are
   paused.
 
-The tray menu contains **Open Light Studio** (also the icon's default action),
-**Customize LCD…**, **Fn shortcuts…**, **Settings…**, and **Quit Light
+#### Live status lights on the keyboard preview
+
+The keyboard illustration now includes the real board's narrow indicator column
+between Backspace and Delete, to the right of the main key area. The lights use
+the same top-to-bottom order as the printed labels on the hardware: **CAPS**,
+**WIN**, **2.4G**, and **BT**. A lit dot has a soft glow, an unlit dot is dark,
+and a hollow ring means the state cannot be read by this app.
+
+- **CAPS** follows the real Windows Caps Lock toggle and refreshes about every
+  180 ms. Toggling Caps Lock on any keyboard updates the preview.
+- **2.4G** lights while the B75 PRO MAX 2.4 GHz receiver is present in Windows'
+  USB device list. This is device-presence telemetry, not proof of which radio
+  is currently transmitting; the dongle can stay plugged in while USB-C is also
+  connected. If HID enumeration is unavailable, the light stays hollow.
+- **BT** lights if Windows exposes another YUNZII B75 HID interface that is not
+  the wired endpoint or the 2.4G receiver. No such interface appears on every
+  setup, so an unlit BT light does not prove that Bluetooth is off.
+- **WIN** stays hollow on purpose. Fn+Win changes a keyboard-internal firmware
+  flag; the stock wired VIA interface does not expose a read command for it, so
+  the preview does not pretend that a Windows key state is the keyboard's Win
+  Lock.
+
+Reading these lights only queries Windows and USB device metadata; it never
+writes keyboard settings. The indicator preview is informational and can differ
+from the physical lights when a radio mode is not visible to Windows.
+
+The tray menu contains **Open Keyboard Studio** (also the icon's default action),
+**Customize LCD…**, **Fn shortcuts…**, **Settings…**, and **Quit Keyboard
 Studio**. The app needs a working notification area to stay resident; if tray
 startup fails it continues as a normal window and closing still exits cleanly.
 
@@ -254,7 +282,7 @@ commands. None of these features needs the VIA or Yunzii web tools at runtime.
 
 On the development machine:
 
-- A **wired YUNZII B75 PRO MAX** was exercised over USB-C. Light Studio read
+- A **wired YUNZII B75 PRO MAX** was exercised over USB-C. Keyboard Studio read
   and changed all five lighting values, restored the starting look, and
   verified a save acknowledgement. V1.2's LCD **Home page selection** and
   **clock sync** (time and date) were sent to that connected keyboard and
@@ -266,7 +294,7 @@ On the development machine:
   macOS Fn layers were read from real hardware and matched the factory tables
   in the app; shortcut writes were verified with simulated VIA devices rather
   than changing this keyboard's bindings.
-- When only the **2.4G receiver** (`056D:C077`) is attached, Light Studio
+- When only the **2.4G receiver** (`056D:C077`) is attached, Keyboard Studio
   enumerates it, shows its read-only battery status, and clearly directs you to
   USB-C. 2.4G and Bluetooth lighting/LCD commands are out of scope.
 - The **LCD customizer, settings persistence, tray/menu lifecycle, Windows
@@ -274,11 +302,13 @@ On the development machine:
   covered by the automated test suite. Windows startup is tested with a real
   per-user registry entry under a separate test value name; the settings,
   startup, and volume interactions have also been rendered in the GUI.
-- The single-file v1.4.1 executable (`YunziiKeyboardStudio.exe`) is built with
-  PyInstaller and smoke-tested. Version 1.4.1 renames the project repository
-  and executable; existing settings and startup entries still use the
-  `YunziiLightStudio` internal name so they carry over. Version 1.4 adds GIF
-  cancellation, the real Clear stored GIF command,
+- The single-file v1.5.0 executable (`YunziiKeyboardStudio.exe`) is built with
+  PyInstaller and smoke-tested. Version 1.5 renames the window title and UI copy
+  to **Yunzii Keyboard Studio** and adds live status lights to the keyboard
+  preview. Existing settings and startup entries still use the
+  `YunziiLightStudio` internal name so they carry over. Version 1.4.1 renamed
+  the project repository and executable. Version 1.4 added GIF cancellation,
+  the real Clear stored GIF command,
   screen-specific quick actions, and the Fast/Full GIF upload sizes. Version
   1.3 added the real Fn shortcut editor and preview page behavior from 1.2.1,
   along with the LCD customization from 1.2 and the tray, startup, and volume
@@ -310,8 +340,8 @@ preview reports volume as unavailable.
 | The LCD is stuck on “busy” or the app will not close | Wait for the transfer to finish. Do not unplug the keyboard mid-transfer. If it times out, reconnect USB-C and retry. |
 | I clicked Clear stored picture or Clear stored GIF once and nothing was deleted | That is the confirmation step. Click it again to remove only the stored picture or stored GIF for the selected screen. |
 | Fn shortcuts says it needs USB-C while the dongle is attached | Shortcut reads and writes use the keyboard's wired VIA interface. Plug in the USB-C data cable and choose Refresh. |
-| A shortcut change was rejected or did not stick | Close other VIA/QMK tools, reconnect the USB-C cable, and refresh. Light Studio reads the value back and restores what it changed if verification fails. Restore stock only resets the two Fn layers, not the rest of your keyboard. |
-| No tray icon after closing the window | Check the hidden-icons overflow in the notification area. If the tray could not start, the app closes normally instead of living hidden. Use **Open Light Studio** from the tray menu, or launch with `--minimized` only once the tray is working. |
+| A shortcut change was rejected or did not stick | Close other VIA/QMK tools, reconnect the USB-C cable, and refresh. Keyboard Studio reads the value back and restores what it changed if verification fails. Restore stock only resets the two Fn layers, not the rest of your keyboard. |
+| No tray icon after closing the window | Check the hidden-icons overflow in the notification area. If the tray could not start, the app closes normally instead of living hidden. Use **Open Keyboard Studio** from the tray menu, or launch with `--minimized` only once the tray is working. |
 | The knob rests or says “WINDOWS VOLUME · unavailable” | Windows did not provide a default audio output reading. Check the output device/audio service. The app still controls the keyboard normally. |
 | Start with Windows does not find the app after moving the executable | Re-enable **Start with Windows** from the executable’s new location so the Run entry points at it. |
 
@@ -319,7 +349,7 @@ preview reports volume as unavailable.
 
 ```powershell
 python -m pip install -r requirements-dev.txt
-python -m unittest discover -s tests -t . -v    # 138 tests
+python -m unittest discover -s tests -t . -v    # 147 tests
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
 
@@ -343,6 +373,7 @@ fallbacks are non-fatal.
 | `yunzii_light/constants.py` | Pattern catalog, palette, VIA IDs and the `LightState` model |
 | `yunzii_light/colorutil.py` | Hex parsing and the HSV/RGB conversions shared by UI and protocol |
 | `yunzii_light/art.py` | Canvas drawing for the keyboard, volume knob, and illustrative animated previews |
+| `yunzii_light/indicator_status.py` | Read-only Windows Caps Lock and USB-presence indicators for the preview |
 | `yunzii_light/layout.py` | Physical B75 PRO MAX key layout |
 | `yunzii_light/app.py` | Tkinter interface and interaction logic, tray/volume lifecycle, LCD and shortcut job dispatch |
 | `yunzii_light/settings.py` | Per-user preferences, migration from v1, and atomic JSON store |

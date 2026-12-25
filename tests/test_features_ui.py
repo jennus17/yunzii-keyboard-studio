@@ -200,7 +200,7 @@ class FeatureUiTests(ui_helpers.TkTestCase):
         dialog = app._lcd_dialog
         self.assertIsNotNone(dialog)
         dialog.window.withdraw()
-        self.assertEqual(dialog.window.title(), "Customize LCD — Yunzii Light Studio")
+        self.assertEqual(dialog.window.title(), "Customize LCD — Yunzii Keyboard Studio")
         text = " ".join(self.texts(dialog.canvas))
         self.assertIn("Customize LCD", text)
         self.assertIn("KEYBOARD LCD", text)

@@ -141,7 +141,7 @@ class StartupTests(unittest.TestCase):
     def test_startup_command_quotes_paths_and_adds_minimized_only_when_requested(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            exe = root / "Program Files" / "Yunzii Light Studio" / "Light Studio.exe"
+            exe = root / "Program Files" / "Yunzii Keyboard Studio" / "Keyboard Studio.exe"
             exe.parent.mkdir(parents=True)
             exe.touch()
             frozen = startup_command(frozen=True, executable=exe, minimized=True)
@@ -419,7 +419,7 @@ class TrayTests(unittest.TestCase):
         self.assertEqual(len(Icon.instances), 1)
         icon = Icon.instances[0]
         self.assertEqual(icon.name, "YunziiLightStudio")
-        self.assertEqual(icon.title, "Yunzii Light Studio")
+        self.assertEqual(icon.title, "Yunzii Keyboard Studio")
         self.assertEqual(icon.detached_calls, 1)
         self.assertEqual(str(icon.image.path), "fake-icon.ico")
         self.assertEqual(icon.image.loaded, 1)
@@ -427,7 +427,7 @@ class TrayTests(unittest.TestCase):
         entries = [item for item in icon.menu.items if item is not Menu.SEPARATOR]
         self.assertEqual(
             [item.text for item in entries],
-            ["Open Light Studio", "Customize LCD…", "Fn shortcuts…", "Settings…", "Quit Light Studio"],
+            ["Open Keyboard Studio", "Customize LCD…", "Fn shortcuts…", "Settings…", "Quit Keyboard Studio"],
         )
         self.assertEqual([item.default for item in entries], [True, False, False, False, False])
         for item in entries:

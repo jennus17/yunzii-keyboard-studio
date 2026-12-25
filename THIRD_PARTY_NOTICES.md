@@ -2,7 +2,7 @@
 
 ## yunzii-b75-lcd
 
-Yunzii Light Studio's LCD protocol constants, frame encoding, and transfer
+Yunzii Keyboard Studio's LCD protocol constants, frame encoding, and transfer
 sequences are adapted from the independently reverse-engineered
 [yunzii-b75-lcd](https://github.com/syauqi/yunzii-b75-lcd) project by syauqi
 (reference revision `cef4149`). The upstream protocol documentation and

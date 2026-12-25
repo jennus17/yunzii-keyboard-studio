@@ -55,12 +55,12 @@ class TrayIcon:
             return callback
 
         return Menu(
-            MenuItem("Open Light Studio", action("show"), default=True),
+            MenuItem("Open Keyboard Studio", action("show"), default=True),
             MenuItem("Customize LCD\u2026", action("lcd")),
             MenuItem("Fn shortcuts\u2026", action("shortcuts")),
             MenuItem("Settings\u2026", action("settings")),
             Menu.SEPARATOR,
-            MenuItem("Quit Light Studio", action("quit")),
+            MenuItem("Quit Keyboard Studio", action("quit")),
         )
 
     def start(self) -> bool:

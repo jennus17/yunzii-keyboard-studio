@@ -1,4 +1,4 @@
-"""Settings window for Yunzii Light Studio.
+"""Settings window for Yunzii Keyboard Studio.
 
 The controls are drawn on a Canvas to match the main studio, while keeping a
 small, explicit hit map that the GUI tests can also exercise.
@@ -26,7 +26,7 @@ ACCENT = "#FF9A57"
 SETTING_ROWS: tuple[tuple[str, str, str], ...] = (
     ("close_to_tray", "Close to the tray", "Keep the studio running in the notification area when you close it."),
     ("minimize_to_tray", "Minimize to the tray", "Hide the taskbar button when the window is minimized."),
-    ("start_with_windows", "Start with Windows", "Open Yunzii Light Studio automatically when you sign in."),
+    ("start_with_windows", "Start with Windows", "Open Yunzii Keyboard Studio automatically when you sign in."),
     ("start_minimized", "Start minimized", "When starting with Windows, go straight to the notification area."),
     ("show_volume", "Rotate the knob with Windows volume", "Follow the Windows master volume on the preview's rotary knob."),
 )
@@ -56,7 +56,7 @@ class SettingsDialog:
 
         self.window = tk.Toplevel(parent)
         self.window.withdraw()
-        self.window.title("Settings — Yunzii Light Studio")
+        self.window.title("Settings — Yunzii Keyboard Studio")
         self.window.configure(bg=BG)
         self.window.resizable(False, False)
         self.window.transient(parent)
@@ -165,7 +165,7 @@ class SettingsDialog:
         if not message:
             message = "Changes are saved automatically."
         c.create_text(30, 552, text=message, anchor="w", fill=message_color, font=self.font_small)
-        c.create_text(30, 616, text=f"YUNZII LIGHT STUDIO  ·  v{__version__}", anchor="w",
+        c.create_text(30, 616, text=f"YUNZII KEYBOARD STUDIO  ·  v{__version__}", anchor="w",
                       fill=DIM, font=self.font_overline)
         self.close_box = (WIDTH - 143, 580, WIDTH - 24, 618)
         rounded(c, *self.close_box, 10, fill=ACCENT, outline="", width=1)

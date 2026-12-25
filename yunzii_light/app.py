@@ -1,4 +1,4 @@
-"""The Light Studio desktop window — a custom-drawn Tk interface."""
+"""The Keyboard Studio desktop window — a custom-drawn Tk interface."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from .constants import (
 )
 from .service import LightService
 from .settings import MemorySettingsStore, SettingsStore
+from .indicator_status import IndicatorState, SystemIndicatorProvider
 
 WIDTH = 1180
 HEIGHT = 756
@@ -86,6 +87,7 @@ class LightStudioApp:
         tray_factory: Callable[[Callable[[str], None]], Any] | None = None,
         volume_provider: Any = None,
         startup_manager: Any = None,
+        indicator_provider: Any = None,
     ):
         self.root = root
         self.service = service
@@ -107,6 +109,9 @@ class LightStudioApp:
         self._volume_after_id: str | None = None
         self._startup_manager = startup_manager
         self._startup_error = ""
+        self.indicator_provider = indicator_provider if indicator_provider is not None else SystemIndicatorProvider()
+        self._indicator_state = IndicatorState()
+        self._indicator_after_id: str | None = None
         self._settings_dialog: Any = None
         self._lcd_dialog: Any = None
         self._shortcuts_dialog: Any = None
@@ -243,6 +248,7 @@ class LightStudioApp:
         if start_hidden and self._tray_ready:
             self.hide_to_tray()
         self._poll_after_id = self.root.after(30, self._poll_events)
+        self._indicator_after_id = self.root.after(70, self._poll_indicators)
         if not self._hidden and self.volume_provider is not None:
             self._poll_volume()
 
@@ -251,7 +257,10 @@ class LightStudioApp:
             return
         self._closing = True
         self._close_dialogs()
-        for attr in ("_poll_after_id", "_anim_after_id", "_flush_after_id", "_toast_after_id", "_volume_after_id"):
+        for attr in (
+            "_poll_after_id", "_anim_after_id", "_flush_after_id", "_toast_after_id",
+            "_volume_after_id", "_indicator_after_id",
+        ):
             after_id = getattr(self, attr)
             if after_id is not None:
                 try:
@@ -503,6 +512,27 @@ class LightStudioApp:
 
     def _knob_muted(self) -> bool:
         return bool(self.settings.show_volume and self._volume_reading is not None and self._volume_reading.muted)
+
+    def _poll_indicators(self) -> None:
+        self._indicator_after_id = None
+        if self._closing:
+            return
+        try:
+            reading = self.indicator_provider.read()
+            if not isinstance(reading, IndicatorState):
+                reading = IndicatorState(**reading)
+        except Exception:
+            # An unavailable sensor is "unknown", never a fabricated "on".
+            reading = IndicatorState()
+        if reading != self._indicator_state:
+            self._indicator_state = reading
+            self._redraw_preview()
+        if self._closing:
+            return
+        try:
+            self._indicator_after_id = self.root.after(180, self._poll_indicators)
+        except tk.TclError:
+            self._indicator_after_id = None
 
     def _handle_status(self, event: dict[str, Any]) -> None:
         previous = self.mode
@@ -1362,9 +1392,9 @@ class LightStudioApp:
         rounded(c, 32, 21, 64, 48, 11, fill="#FFB37F", tag=tag)
         c.create_text(48, 39, text="Y", fill="#1B130C", font=("Segoe UI", 24, "bold"), tags=tag)
         c.create_text(82, 28, text="YUNZII", anchor="w", fill="#FFB37F", font=FONT_OVERLINE, tags=tag)
-        c.create_text(81, 49, text="Light Studio", anchor="w", fill=TEXT, font=FONT_TITLE, tags=tag)
+        c.create_text(81, 49, text="Keyboard Studio", anchor="w", fill=TEXT, font=FONT_TITLE, tags=tag)
 
-        title_width = tkfont.Font(font=FONT_TITLE).measure("Light Studio")
+        title_width = tkfont.Font(font=FONT_TITLE).measure("Keyboard Studio")
         bx = 81 + title_width + 16
         rounded(c, bx, 37, bx + 106, 62, 8, fill="#172334", outline="#2B3D56", width=1, tag=tag)
         c.create_text(bx + 53, 49.5, text="B75 PRO MAX", fill="#B7C8DD", font=FONT_OVERLINE, tags=tag)
@@ -1693,7 +1723,8 @@ class LightStudioApp:
         now = time.monotonic()
         t = max(0.0, now - self._anim_start) if self._is_animating() else 0.0
         draw_keyboard(c, KEY_LEFT, KEY_TOP, KEY_UNIT, self.state, t, lit=lit, tag=DYN_TAG, background=PANEL,
-                      knob_percent=self._knob_percent(), knob_muted=self._knob_muted())
+                      knob_percent=self._knob_percent(), knob_muted=self._knob_muted(),
+                      indicators=self._indicator_state)
         if not lit:
             self._draw_overlay()
 
@@ -1707,7 +1738,7 @@ class LightStudioApp:
             if reason == "hid_unavailable":
                 eyebrow = "DRIVER MISSING"
                 title = "HID support isn’t installed"
-                body = "Install the Python HID package, then start Light Studio again:   pip install -r requirements.txt"
+                body = "Install the Python HID package, then start Keyboard Studio again:   pip install -r requirements.txt"
             elif reason == "enumeration_failed":
                 eyebrow = "USB CHECK FAILED"
                 title = "Windows couldn’t inspect your USB devices"
@@ -1715,7 +1746,7 @@ class LightStudioApp:
             elif reason == "internal":
                 eyebrow = "SERVICE STOPPED"
                 title = "Lighting control hit an unexpected problem"
-                body = "Restart Light Studio. If it keeps happening, launch it from a terminal to see the error details."
+                body = "Restart Keyboard Studio. If it keeps happening, launch it from a terminal to see the error details."
             else:
                 eyebrow = "CONNECTION TROUBLE"
                 title = "The lighting interface didn’t answer"

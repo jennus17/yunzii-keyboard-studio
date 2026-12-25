@@ -1,0 +1,188 @@
+import sys
+import time
+import unittest
+
+from tests.test_ui import TkTestCase, pump_until
+from yunzii_light.app import KEY_LEFT, KEY_UNIT, LightStudioApp
+from yunzii_light.indicator_status import (
+    IndicatorState,
+    SystemIndicatorProvider,
+    read_caps_lock,
+)
+from yunzii_light.protocol import (
+    PRODUCT_ID,
+    RECEIVER_PID,
+    RECEIVER_VID,
+    VENDOR_ID,
+)
+from yunzii_light.service import LightService
+
+
+class IndicatorProviderTests(unittest.TestCase):
+    def test_defaults_are_unknown_not_off(self):
+        state = IndicatorState()
+        self.assertIsNone(state.caps_lock)
+        self.assertIsNone(state.win_locked)
+        self.assertIsNone(state.link_24g)
+        self.assertIsNone(state.bluetooth)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows toggle API")
+    def test_real_caps_reader_returns_a_bool(self):
+        self.assertIsInstance(read_caps_lock(), bool)
+
+    def test_real_caps_and_receiver_are_reported(self):
+        scans = []
+        entries = [
+            {"vendor_id": RECEIVER_VID, "product_id": RECEIVER_PID,
+             "product_string": "YUNZII B75 PRO MAX 2.4G"},
+            {"vendor_id": VENDOR_ID, "product_id": PRODUCT_ID,
+             "product_string": "YUNZII B75 PRO MAX Keyboard"},
+        ]
+        provider = SystemIndicatorProvider(
+            link_ttl=60,
+            hid_enumerate=lambda: scans.append(1) or entries,
+            caps_reader=lambda: True,
+        )
+        state = provider.read()
+        self.assertTrue(state.caps_lock)
+        self.assertTrue(state.link_24g)
+        self.assertFalse(state.bluetooth)
+        self.assertIsNone(state.win_locked)
+        self.assertEqual(len(scans), 1)
+
+    def test_link_scan_is_cached_but_caps_is_polled_every_time(self):
+        caps = [True]
+        scans = []
+        provider = SystemIndicatorProvider(
+            link_ttl=60,
+            hid_enumerate=lambda: scans.append(1) or [],
+            caps_reader=lambda: caps[0],
+        )
+        self.assertTrue(provider.read().caps_lock)
+        caps[0] = False
+        self.assertFalse(provider.read().caps_lock)
+        self.assertEqual(len(scans), 1)
+        provider._next_link_scan = 0.0
+        self.assertFalse(provider.read().link_24g)
+        self.assertEqual(len(scans), 2)
+
+    def test_other_yunzii_b75_interface_reports_bluetooth(self):
+        entries = [
+            {"vendor_id": VENDOR_ID, "product_id": PRODUCT_ID,
+             "product_string": "YUNZII B75 PRO MAX Keyboard"},
+            {"vendor_id": 0x1234, "product_id": 0x5678,
+             "product_string": "YUNZII B75 PRO MAX BT"},
+        ]
+        provider = SystemIndicatorProvider(
+            link_ttl=60, hid_enumerate=lambda: entries, caps_reader=lambda: False
+        )
+        state = provider.read()
+        self.assertFalse(state.link_24g)
+        self.assertTrue(state.bluetooth)
+
+    def test_failed_enumeration_stays_unknown(self):
+        def fail():
+            raise OSError("HID backend unavailable")
+
+        provider = SystemIndicatorProvider(link_ttl=60, hid_enumerate=fail,
+                                            caps_reader=lambda: False)
+        state = provider.read()
+        self.assertIsNone(state.link_24g)
+        self.assertIsNone(state.bluetooth)
+        self.assertFalse(state.caps_lock)
+
+    def test_failed_caps_reader_is_unknown_while_links_still_work(self):
+        def fail():
+            raise OSError("GetAsyncKeyState unavailable")
+
+        entries = [{"vendor_id": RECEIVER_VID, "product_id": RECEIVER_PID,
+                    "product_string": "YUNZII B75 PRO MAX 2.4G"}]
+        provider = SystemIndicatorProvider(link_ttl=60, hid_enumerate=lambda: entries,
+                                            caps_reader=fail)
+        state = provider.read()
+        self.assertIsNone(state.caps_lock)
+        self.assertTrue(state.link_24g)
+
+
+class ChangingProvider:
+    def __init__(self, state):
+        self.state = state
+        self.calls = 0
+
+    def read(self):
+        self.calls += 1
+        return self.state
+
+
+class BrokenProvider:
+    def __init__(self):
+        self.calls = 0
+
+    def read(self):
+        self.calls += 1
+        raise OSError("enumeration disappeared")
+
+
+class IndicatorUiTests(TkTestCase):
+    def _make(self, provider):
+        service = LightService(demo=True, poll_interval=0.05)
+        self.app = LightStudioApp(self.root, service, indicator_provider=provider)
+        self.app.start()
+        self.assertTrue(pump_until(self.root, lambda: self.app.mode == "connected"))
+        return self.app
+
+    def _states_in(self, app, label):
+        canvas = app.canvas
+        return {
+            canvas.itemcget(item, "fill").upper()
+            for item in canvas.find_withtag(f"status_{label}")
+            if canvas.type(item) == "oval"
+        }
+
+    def test_title_and_status_leds_follow_the_live_provider(self):
+        provider = ChangingProvider(IndicatorState(
+            caps_lock=True, win_locked=None, link_24g=False, bluetooth=True
+        ))
+        app = self._make(provider)
+        self.assertTrue(pump_until(self.root, lambda: self.app._indicator_state == provider.state))
+        self.assertEqual(self.root.title(), "Yunzii Keyboard Studio")
+
+        canvas = app.canvas
+        self.assertIn("#4ED7AA", self._states_in(app, "CAPS"))
+        self.assertNotIn("#59DB8D", self._states_in(app, "2.4G"))
+        self.assertIn("#5DA9FF", self._states_in(app, "BT"))
+        # WIN is deliberately hollow: the firmware flag is not host-readable.
+        self.assertIn("#0A1623", self._states_in(app, "WIN"))
+        self.assertIn("#6A839C", {
+            canvas.itemcget(item, "outline").upper()
+            for item in canvas.find_withtag("status_WIN")
+            if canvas.type(item) == "oval"
+        })
+
+        # The indicator block lives in the gap to the right of the main keys,
+        # not down in the empty corner of the case.
+        x1, _, x2, _ = canvas.bbox("status_indicator")
+        indicator_x = KEY_LEFT + 15.0 + 15.25 * KEY_UNIT
+        self.assertAlmostEqual((x1 + x2) / 2, indicator_x, delta=1.0)
+        self.assertGreater((x1 + x2) / 2, KEY_LEFT + 15.0 + 14.5 * KEY_UNIT)
+
+        provider.state = IndicatorState(
+            caps_lock=False, win_locked=None, link_24g=True, bluetooth=False
+        )
+        self.assertTrue(pump_until(self.root, lambda: self.app._indicator_state == provider.state))
+        self.assertNotIn("#4ED7AA", self._states_in(app, "CAPS"))
+        self.assertIn("#59DB8D", self._states_in(app, "2.4G"))
+        self.assertNotIn("#5DA9FF", self._states_in(app, "BT"))
+        self.assertGreaterEqual(provider.calls, 2)
+
+    def test_indicator_reader_error_leaves_unknown_lights_and_keeps_polling(self):
+        provider = BrokenProvider()
+        app = self._make(provider)
+        self.assertTrue(pump_until(self.root, lambda: provider.calls >= 2))
+        self.assertEqual(app._indicator_state, IndicatorState())
+        self.assertTrue(app._indicator_after_id)
+        self.assertNotIn("#4ED7AA", self._states_in(app, "CAPS"))
+
+
+if __name__ == "__main__":
+    unittest.main()

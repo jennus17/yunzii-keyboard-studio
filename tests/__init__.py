@@ -1,1 +1,1 @@
-"""Automated checks for Yunzii Light Studio."""
+"""Automated checks for Yunzii Keyboard Studio."""

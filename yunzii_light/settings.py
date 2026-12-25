@@ -1,4 +1,4 @@
-"""Persistent, per-user Light Studio preferences."""
+"""Persistent, per-user Keyboard Studio preferences."""
 
 from __future__ import annotations
 
