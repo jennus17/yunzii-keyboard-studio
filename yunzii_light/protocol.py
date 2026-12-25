@@ -1,0 +1,385 @@
+"""Minimal, deliberately narrow VIA + battery protocol support.
+
+The B75 PRO MAX exposes a 64-byte raw-HID report on wired USB, with report ID
+0. VIA commands start at report byte 0 (matching QMK's ``raw_hid_receive``).
+hidapi's Windows API requires a report ID prefix on writes and removes it on
+reads; ``HidTransport`` handles that boundary. Only the lighting channel and
+the harmless save command are implemented here.
+
+Nothing in this module can flash firmware, change a keymap, or reset EEPROM.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from .constants import (
+    BATTERY_QUERY,
+    PRODUCT_ID,
+    RECEIVER_INTERFACE,
+    RECEIVER_PID,
+    RECEIVER_USAGE,
+    RECEIVER_USAGE_ID,
+    RECEIVER_USAGE_PAGE,
+    RECEIVER_VID,
+    SUPPORTED_PROTOCOL_MAX,
+    SUPPORTED_PROTOCOL_MIN,
+    VENDOR_ID,
+    VIA_CHANNEL_RGB_MATRIX,
+    VIA_COMMAND_GET_PROTOCOL_VERSION,
+    VIA_COMMAND_GET_VALUE,
+    VIA_COMMAND_SAVE,
+    VIA_COMMAND_SET_VALUE,
+    VIA_LIGHTING_BRIGHTNESS,
+    VIA_LIGHTING_COLOR,
+    VIA_LIGHTING_EFFECT,
+    VIA_LIGHTING_SPEED,
+    WIRED_USAGE,
+    WIRED_USAGE_PAGE,
+    LightState,
+)
+
+# The report ID is not part of this size. hidapi expects one extra zero byte
+# on writes (handled by HidTransport), but returns unnumbered reports as-is.
+REPORT_SIZE = 64
+VIA_PAYLOAD_SIZE = REPORT_SIZE
+
+
+class ViaError(RuntimeError):
+    """Base class for problems talking to the keyboard."""
+
+
+class DeviceUnavailable(ViaError):
+    """The interface could not be opened (unplugged, busy, or no driver)."""
+
+
+class HidBackendUnavailable(DeviceUnavailable):
+    """The hidapi Python backend itself could not be imported."""
+
+
+class TransportTimeout(ViaError):
+    """No matching HID reply arrived before the deadline."""
+
+
+class TransportDisconnected(ViaError):
+    """The HID handle failed while the keyboard was in use."""
+
+
+class ProtocolError(ViaError):
+    """The keyboard returned an invalid or unhandled VIA reply."""
+
+
+class UnsupportedProtocol(ViaError):
+    """The device answered VIA but not with a protocol generation we know."""
+
+    def __init__(self, version: int):
+        self.version = version
+        super().__init__(
+            f"VIA protocol 0x{version:04X} is not supported "
+            f"(expected 0x{SUPPORTED_PROTOCOL_MIN:04X}–0x{SUPPORTED_PROTOCOL_MAX:04X})"
+        )
+
+
+def _load_hid() -> Any:
+    try:
+        import hid  # type: ignore[import-not-found]
+    except Exception as exc:  # pragma: no cover - depends on the host install
+        raise HidBackendUnavailable(
+            "The hidapi package is not installed. Run: pip install -r requirements.txt"
+        ) from exc
+    return hid
+
+
+def _open_hid_device(module: Any, path: Any) -> Any:
+    """Open an enumerated hidapi device by its path.
+
+    hidapi 0.16 takes no arguments in ``device()`` and opens the path with a
+    separate ``open_path()`` call. Passing a path to the constructor does not
+    open the handle, so commands would fail with "not open".
+    """
+    device: Any = None
+    try:
+        device = module.device()
+        device.open_path(path)
+        return device
+    except Exception as exc:
+        if device is not None:
+            try:
+                device.close()
+            except Exception:
+                pass
+        raise DeviceUnavailable(
+            f"Could not open the keyboard's HID interface: {describe_hid_error(exc)}"
+        ) from exc
+
+
+def _as_int(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return -1
+
+
+def _matches(info: dict[str, Any], vid: int, pid: int, page: int, usage: int) -> bool:
+    if _as_int(info.get("vendor_id")) != vid or _as_int(info.get("product_id")) != pid:
+        return False
+    # Hidapi's documented keys are usage_page/usage. Interface numbers are not
+    # stable across every OS, so the usage pair is the authoritative selector.
+    if _as_int(info.get("usage_page")) != page or _as_int(info.get("usage")) != usage:
+        return False
+    return True
+
+
+def list_wired_interfaces(hid_module: Any | None = None) -> list[dict[str, Any]]:
+    """Return every wired raw-HID collection for the B75 PRO MAX."""
+    module = hid_module or _load_hid()
+    try:
+        entries = module.enumerate(VENDOR_ID, PRODUCT_ID)
+    except Exception as exc:
+        raise DeviceUnavailable(f"Could not enumerate USB devices: {exc}") from exc
+    return [e for e in entries if _matches(e, VENDOR_ID, PRODUCT_ID, WIRED_USAGE_PAGE, WIRED_USAGE)]
+
+
+def list_receivers(hid_module: Any | None = None) -> list[dict[str, Any]]:
+    """Find the I-CHIP 2.4 GHz dongle's read-only battery collection (FF00:01)."""
+    module = hid_module or _load_hid()
+    try:
+        entries = module.enumerate(RECEIVER_VID, RECEIVER_PID)
+    except Exception:
+        return []
+    result: list[dict[str, Any]] = []
+    for entry in entries:
+        if _as_int(entry.get("vendor_id")) != RECEIVER_VID or _as_int(entry.get("product_id")) != RECEIVER_PID:
+            continue
+        if _as_int(entry.get("usage_page")) != RECEIVER_USAGE_PAGE:
+            continue
+        if _as_int(entry.get("usage")) != RECEIVER_USAGE:
+            continue
+        iface = entry.get("interface_number")
+        if iface is not None and _as_int(iface) not in (-1, RECEIVER_INTERFACE):
+            continue
+        result.append(entry)
+    return result
+
+
+class HidTransport:
+    """A tiny adapter around one hidapi device handle."""
+
+    def __init__(self, path: Any, *, hid_module: Any | None = None):
+        self.path = path
+        module = hid_module or _load_hid()
+        self._device = _open_hid_device(module, path)
+        self._closed = False
+        self.timeout_ms = 350
+
+    def exchange(self, request: bytes, timeout_ms: int | None = None) -> bytes:
+        """Write one VIA report and read the first reply with the same command.
+
+        ``request`` is report data (64 bytes, command first). The zero report
+        ID is added only for the hidapi write buffer and is not sent as data.
+        """
+        if self._closed:
+            raise TransportDisconnected("The HID handle is closed")
+        if timeout_ms is None:
+            timeout_ms = self.timeout_ms
+        report = bytes(request)
+        if len(report) > REPORT_SIZE:
+            raise ValueError("A VIA report is at most 64 bytes")
+        report = report.ljust(REPORT_SIZE, b"\x00")
+        command = report[0]
+        # hidapi.h: data[0] is always the report ID, followed by report data.
+        # For this unnumbered endpoint that is [0x00] + 64 data bytes.
+        packet = b"\x00" + report
+        try:
+            self._device.write(packet)
+        except Exception as exc:
+            raise TransportDisconnected(f"Writing to the keyboard failed: {exc}") from exc
+
+        deadline = time.monotonic() + max(0.0, timeout_ms / 1000.0)
+        while True:
+            remaining_ms = max(1, int((deadline - time.monotonic()) * 1000))
+            try:
+                reply = self._device.read(REPORT_SIZE, remaining_ms)
+            except Exception as exc:
+                raise TransportDisconnected(f"Reading from the keyboard failed: {exc}") from exc
+            if not reply:
+                raise TransportTimeout("The keyboard did not answer the lighting request")
+            reply_bytes = bytes(reply)
+            if not reply_bytes:
+                raise TransportTimeout("The keyboard returned an empty HID report")
+            # Replies on this endpoint normally omit the report ID; tolerate
+            # platforms that keep an initial zero report ID.
+            if reply_bytes[0] == command:
+                return reply_bytes
+            if time.monotonic() >= deadline:
+                raise TransportTimeout("Only unrelated HID reports arrived")
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._device.close()
+        except Exception:
+            pass
+
+    def __enter__(self) -> "HidTransport":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+
+def _reply_payload(reply: bytes) -> bytes:
+    if not reply:
+        return b""
+    # A report ID of zero is the only nonzero-command ambiguity; real VIA
+    # replies start with a command (1, 7, 8, 9 or the 0xFF unhandled marker).
+    if reply[0] == 0 and len(reply) > 1:
+        return bytes(reply[1:])
+    return bytes(reply)
+
+
+def _build_via_request(command: int, data: bytes = b"") -> bytes:
+    payload = bytes((command,)) + bytes(data)
+    if len(payload) > VIA_PAYLOAD_SIZE:
+        raise ValueError("VIA message is too long")
+    return payload.ljust(VIA_PAYLOAD_SIZE, b"\x00")
+
+
+class ViaDevice:
+    """VIA lighting primitives for the RGB Matrix channel (3)."""
+
+    def __init__(self, transport: Any):
+        self.transport = transport
+        self.protocol_version: int | None = None
+
+    def _exchange(self, command: int, data: bytes = b"") -> bytes:
+        reply = _reply_payload(self.transport.exchange(_build_via_request(command, data)))
+        if not reply:
+            raise ProtocolError("The keyboard returned an empty VIA payload")
+        if reply[0] == 0xFF:
+            raise ProtocolError("The keyboard did not recognise this VIA command")
+        if reply[0] != command:
+            raise ProtocolError(
+                f"Unexpected VIA reply 0x{reply[0]:02X} for command 0x{command:02X}"
+            )
+        return reply
+
+    def handshake(self) -> int:
+        reply = self._exchange(VIA_COMMAND_GET_PROTOCOL_VERSION)
+        if len(reply) < 3:
+            raise ProtocolError("The protocol-version reply was too short")
+        version = (reply[1] << 8) | reply[2]
+        if not SUPPORTED_PROTOCOL_MIN <= version <= SUPPORTED_PROTOCOL_MAX:
+            raise UnsupportedProtocol(version)
+        self.protocol_version = version
+        return version
+
+    def _get_value(self, value_id: int) -> tuple[int, int]:
+        reply = self._exchange(
+            VIA_COMMAND_GET_VALUE, bytes((VIA_CHANNEL_RGB_MATRIX, value_id, 0, 0, 0))
+        )
+        if len(reply) < 4:
+            raise ProtocolError("A VIA lighting reply was too short")
+        if reply[1] != VIA_CHANNEL_RGB_MATRIX or reply[2] != value_id:
+            raise ProtocolError("The VIA lighting reply did not match the request")
+        return reply[3], reply[4] if len(reply) > 4 else 0
+
+    def _set_value(self, value_id: int, value_data: bytes) -> None:
+        reply = self._exchange(
+            VIA_COMMAND_SET_VALUE,
+            bytes((VIA_CHANNEL_RGB_MATRIX, value_id)) + value_data,
+        )
+        if len(reply) < 3 or reply[1] != VIA_CHANNEL_RGB_MATRIX or reply[2] != value_id:
+            raise ProtocolError("The VIA lighting command was not acknowledged")
+
+    def get_state(self) -> LightState:
+        brightness, _ = self._get_value(VIA_LIGHTING_BRIGHTNESS)
+        effect, _ = self._get_value(VIA_LIGHTING_EFFECT)
+        speed, _ = self._get_value(VIA_LIGHTING_SPEED)
+        hue, saturation = self._get_value(VIA_LIGHTING_COLOR)
+        return LightState(
+            brightness=brightness,
+            effect=effect,
+            speed=speed,
+            hue=hue,
+            saturation=saturation,
+        )
+
+    def set_brightness(self, value: int) -> None:
+        self._set_value(VIA_LIGHTING_BRIGHTNESS, bytes((self._byte(value),)))
+
+    def set_effect(self, value: int) -> None:
+        self._set_value(VIA_LIGHTING_EFFECT, bytes((self._byte(value),)))
+
+    def set_speed(self, value: int) -> None:
+        self._set_value(VIA_LIGHTING_SPEED, bytes((self._byte(value),)))
+
+    def set_color(self, hue: int, saturation: int) -> None:
+        self._set_value(
+            VIA_LIGHTING_COLOR, bytes((self._byte(hue), self._byte(saturation)))
+        )
+
+    def save(self) -> None:
+        reply = self._exchange(
+            VIA_COMMAND_SAVE, bytes((VIA_CHANNEL_RGB_MATRIX, 0, 0, 0))
+        )
+        if len(reply) < 2 or reply[1] != VIA_CHANNEL_RGB_MATRIX:
+            raise ProtocolError("The keyboard did not acknowledge the save request")
+
+    @staticmethod
+    def _byte(value: int) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 255:
+            raise ValueError(f"Lighting values are bytes; got {value!r}")
+        return value
+
+    def close(self) -> None:
+        self.transport.close()
+
+
+def read_receiver_battery(
+    receiver_info: dict[str, Any], *, hid_module: Any | None = None, timeout_ms: int = 350
+) -> int | None:
+    """Query the dongle's cached battery percentage. Never part of lighting.
+
+    The cached value can be stale until the keyboard re-links to the dongle.
+    Failures return None so an absent or sleeping keyboard is never an error.
+    """
+    module = hid_module or _load_hid()
+    device = None
+    try:
+        device = _open_hid_device(module, receiver_info["path"])
+        # Discard stale reports (keyboard status and battery notifications).
+        # hidapi treats a zero timeout as "wait forever", so use a short
+        # positive timeout for a non-blocking drain.
+        for _ in range(32):
+            pending = device.read(REPORT_SIZE, 1)
+            if not pending:
+                break
+        request = bytearray(REPORT_SIZE)
+        request[0] = RECEIVER_USAGE_ID
+        request[1] = BATTERY_QUERY
+        device.write(bytes(request))
+        deadline = time.monotonic() + timeout_ms / 1000.0
+        while time.monotonic() < deadline:
+            remaining = max(1, int((deadline - time.monotonic()) * 1000))
+            reply = bytes(device.read(REPORT_SIZE, remaining))
+            if len(reply) > 15 and reply[0] == RECEIVER_USAGE_ID and reply[1] == BATTERY_QUERY:
+                percent = reply[14]
+                if 1 <= percent <= 100:
+                    return int(percent)
+        return None
+    except Exception:
+        return None
+    finally:
+        if device is not None:
+            try:
+                device.close()
+            except Exception:
+                pass
+
+
+def describe_hid_error(exc: BaseException) -> str:
+    return str(exc) or exc.__class__.__name__
