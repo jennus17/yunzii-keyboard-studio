@@ -1,9 +1,11 @@
 import sys
 import time
 import unittest
+from unittest import mock
 
 from tests.test_ui import TkTestCase, pump_until
 from yunzii_light.app import KEY_LEFT, KEY_UNIT, LightStudioApp
+from yunzii_light import indicator_status
 from yunzii_light.indicator_status import (
     IndicatorState,
     SystemIndicatorProvider,
@@ -29,6 +31,33 @@ class IndicatorProviderTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "win32", "Windows toggle API")
     def test_real_caps_reader_returns_a_bool(self):
         self.assertIsInstance(read_caps_lock(), bool)
+
+    def test_caps_reader_uses_persistent_toggle_state_not_async_burst(self):
+        class User32:
+            async_calls = 0
+
+            def GetAsyncKeyState(self, vk):
+                self.async_calls += 1
+                return 0x0001
+
+            def GetKeyState(self, vk):
+                if vk != 0x14:
+                    raise AssertionError("VK_CAPITAL was not requested")
+                return 0x0001
+
+        api = User32()
+        with mock.patch.object(indicator_status.sys, "platform", "win32"):
+            self.assertTrue(read_caps_lock(api))
+            self.assertTrue(read_caps_lock(api))
+        self.assertEqual(api.async_calls, 0)
+
+    def test_caps_reader_reports_unknown_if_per_thread_state_fails(self):
+        class BrokenUser32:
+            def GetKeyState(self, vk):
+                raise OSError("GetKeyState unavailable")
+
+        with mock.patch.object(indicator_status.sys, "platform", "win32"):
+            self.assertIsNone(read_caps_lock(BrokenUser32()))
 
     def test_real_caps_and_receiver_are_reported(self):
         scans = []
@@ -93,7 +122,7 @@ class IndicatorProviderTests(unittest.TestCase):
 
     def test_failed_caps_reader_is_unknown_while_links_still_work(self):
         def fail():
-            raise OSError("GetAsyncKeyState unavailable")
+            raise OSError("GetKeyState unavailable")
 
         entries = [{"vendor_id": RECEIVER_VID, "product_id": RECEIVER_PID,
                     "product_string": "YUNZII B75 PRO MAX 2.4G"}]

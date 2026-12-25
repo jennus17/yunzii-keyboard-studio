@@ -27,13 +27,20 @@ class IndicatorState:
     bluetooth: bool | None = None
 
 
-def read_caps_lock() -> bool | None:
-    """Return the Windows Caps Lock toggle; None if Windows cannot tell us."""
+def read_caps_lock(user32: Any = None) -> bool | None:
+    """Return the Windows Caps Lock toggle; None if Windows cannot tell us.
+
+    ``GetAsyncKeyState``'s low-order toggle bit is not persistent: it can read
+    as on for one call and then return zero although Caps Lock is still on.
+    ``GetKeyState`` keeps reporting the toggled-on state until Caps Lock is
+    turned off again, which is what the status light needs while polling.
+    """
     if sys.platform != "win32":
         return None
     try:
-        # Low-order bit is the toggle state, unlike the momentary key-down bit.
-        return bool(ctypes.windll.user32.GetAsyncKeyState(0x14) & 0x0001)
+        api = user32 if user32 is not None else ctypes.windll.user32
+        # VK_CAPITAL = 0x14. Its low-order bit is the persistent toggle state.
+        return bool(api.GetKeyState(0x14) & 0x0001)
     except Exception:
         return None
 

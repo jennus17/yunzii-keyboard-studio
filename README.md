@@ -302,11 +302,12 @@ On the development machine:
   covered by the automated test suite. Windows startup is tested with a real
   per-user registry entry under a separate test value name; the settings,
   startup, and volume interactions have also been rendered in the GUI.
-- The single-file v1.5.0 executable (`YunziiKeyboardStudio.exe`) is built with
+- The single-file v1.5.1 executable (`YunziiKeyboardStudio.exe`) is built with
   PyInstaller and smoke-tested. Version 1.5 renames the window title and UI copy
   to **Yunzii Keyboard Studio** and adds live status lights to the keyboard
-  preview. Existing settings and startup entries still use the
-  `YunziiLightStudio` internal name so they carry over. Version 1.4.1 renamed
+  preview. Version 1.5.1 fixes the CAPS indicator staying lit by polling
+  Windows' persistent Caps Lock toggle state. Existing settings and startup
+  entries still use the `YunziiLightStudio` internal name so they carry over. Version 1.4.1 renamed
   the project repository and executable. Version 1.4 added GIF cancellation,
   the real Clear stored GIF command,
   screen-specific quick actions, and the Fast/Full GIF upload sizes. Version
@@ -349,7 +350,7 @@ preview reports volume as unavailable.
 
 ```powershell
 python -m pip install -r requirements-dev.txt
-python -m unittest discover -s tests -t . -v    # 147 tests
+python -m unittest discover -s tests -t . -v    # 149 tests
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
 
