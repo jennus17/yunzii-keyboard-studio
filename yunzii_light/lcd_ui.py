@@ -8,6 +8,7 @@ local; a change only reaches the display when the user picks a Send action.
 from __future__ import annotations
 
 from datetime import datetime
+import math
 import os
 from pathlib import Path
 import time
@@ -18,7 +19,7 @@ from typing import Any, Callable
 
 from PIL import Image, ImageTk
 
-from . import __version__, lcd_image
+from . import __version__, lcd_image, lcd_protocol
 from .art import blend, rounded
 from .settings import RECENT_FILE_LIMIT, RECENT_RECIPE_LIMIT
 
@@ -65,6 +66,15 @@ PAN_STEP = 0.08
 FOCUS_STEP = 0.01
 
 
+def format_transfer_estimate(seconds: float) -> str:
+    """Round a nominal estimate up so the footer never reads faster than planned."""
+    total = max(1, math.ceil(float(seconds)))
+    if total < 60:
+        return f"{total} second" + ("" if total == 1 else "s")
+    minutes, remainder = divmod(total, 60)
+    return f"{minutes} min" + (f" {remainder} s" if remainder else "")
+
+
 class LcdDialog:
     """A non-blocking LCD editor. All device work is delegated to the app."""
 
@@ -81,6 +91,7 @@ class LcdDialog:
         self._closed = False
         self.hit_boxes: dict[str, tuple[float, float, float, float]] = {}
         self._prepared: Any = None
+        self._transfer_estimate_cache: tuple[Any, int | None, float] | None = None
         self._picture: Any = None
         self._animation: Any = None
         self._source_path: Path | None = None
@@ -1457,6 +1468,31 @@ class LcdDialog:
         c.create_text(42, 724, anchor="w", fill=DIM, font=self.font_small,
                       text="Color settings change only the LCD copy. Moving Zoom or Pan switches Fit to Fill; Reset framing returns to 1.0× centered.")
 
+    def _transfer_estimate_seconds(self) -> float | None:
+        """Nominal transfer time for the prepared source, cached per render."""
+        prepared = self._prepared
+        if prepared is None:
+            return None
+        if self._source_kind == "gif":
+            if self._fps is None:
+                return None
+            signature = int(self._fps)
+            cached = self._transfer_estimate_cache
+            if cached is not None and cached[0] is prepared and cached[1] == signature:
+                return cached[2]
+            steps = lcd_protocol.tx_gif(list(prepared.pixels), signature) + lcd_protocol.tx_page("gif")
+        elif self._source_kind == "picture":
+            signature = None
+            cached = self._transfer_estimate_cache
+            if cached is not None and cached[0] is prepared and cached[1] is None:
+                return cached[2]
+            steps = lcd_protocol.tx_picture(prepared.pixels)
+        else:
+            return None
+        estimate = lcd_protocol.estimate_transfer_seconds(steps)
+        self._transfer_estimate_cache = (prepared, signature, estimate)
+        return estimate
+
     def _redraw(self) -> None:
         if self._closed:
             return
@@ -1600,13 +1636,23 @@ class LcdDialog:
                          else f"{done} / {total} steps")
             c.create_text(834, 805, anchor="w", text=step_text, fill=MUTED, font=self.font_small)
         else:
+            estimate_seconds = self._transfer_estimate_seconds()
+            estimate_text = (
+                f"Estimated transfer: about {format_transfer_estimate(estimate_seconds)}"
+                if estimate_seconds is not None
+                else ""
+            )
             if has_source and not can_control and not self.app._is_connected():
-                hint = "Connect wired USB to send."
+                hint = (f"Connect wired USB to send · {estimate_text}." if estimate_text
+                        else "Connect wired USB to send.")
             elif has_source and has_gif and not busy:
                 frames = len(self._animation.frames)
-                hint = f"{frames} frames to send · USB-C required. Nothing is sent until Send."
+                hint = (f"{frames} frames to send · {estimate_text} · USB-C required. "
+                        "Nothing is sent until Send." if estimate_text
+                        else f"{frames} frames to send · USB-C required. Nothing is sent until Send.")
             elif has_source:
-                hint = "Nothing is sent while you adjust. Press Send when you're happy with it."
+                hint = (f"{estimate_text} · Nothing is sent while you adjust." if estimate_text
+                        else "Nothing is sent while you adjust. Press Send when you're happy with it.")
             else:
                 hint = "Local preview only · USB-C cable required for transfers."
             c.create_text(30, 804, anchor="w", fill=DIM, font=self.font_small,

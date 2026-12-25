@@ -10,7 +10,7 @@ from PIL import Image
 
 from tests import test_ui as ui_helpers
 from tests.test_features_ui import FeatureUiTests
-from yunzii_light import lcd_image, lcd_ui
+from yunzii_light import lcd_image, lcd_protocol, lcd_ui
 from yunzii_light.settings import AppSettings
 
 
@@ -37,6 +37,15 @@ def make_animation(path: Path):
         disposal=2,
     )
     return path
+
+
+def canvas_texts(dialog) -> list[str]:
+    canvas = dialog.canvas
+    return [
+        str(canvas.itemcget(item, "text"))
+        for item in canvas.find_all()
+        if canvas.type(item) == "text"
+    ]
 
 
 class LcdWorkbenchImageTests(unittest.TestCase):
@@ -318,6 +327,56 @@ class LcdWorkbenchUiTests(ui_helpers.TkTestCase):
             self.assertIn("no longer available", dialog._message)
             self.assertFalse(self.app.lcd_job_snapshot().get("action"))
             dialog.close()
+
+    def test_transfer_estimate_is_shown_and_follows_the_prepared_source(self):
+        with tempfile.TemporaryDirectory() as folder:
+            picture = make_picture(Path(folder) / "estimate.png")
+            animation = make_animation(Path(folder) / "estimate.gif")
+            dialog = self.open_demo()
+
+            self.assertIsNone(dialog._transfer_estimate_seconds())
+            self.assertTrue(dialog.load_picture(picture))
+            dialog._redraw()
+            texts = " ".join(canvas_texts(dialog))
+            self.assertIn("Estimated transfer: about 2 seconds", texts)
+            self.assertIn("Nothing is sent while you adjust.", texts)
+            self.assertAlmostEqual(
+                dialog._transfer_estimate_seconds(),
+                lcd_protocol.estimate_transfer_seconds(lcd_protocol.tx_picture(dialog.prepared.pixels)),
+            )
+
+            self.assertTrue(dialog.load_animation(animation))
+            dialog._redraw()
+            first = dialog._transfer_estimate_seconds()
+            self.assertIsNotNone(first)
+            first_text = f"Estimated transfer: about {lcd_ui.format_transfer_estimate(first)}"
+            self.assertIn(first_text, " ".join(canvas_texts(dialog)))
+
+            dialog._set_timing("source")
+            second = dialog._transfer_estimate_seconds()
+            self.assertIsNotNone(second)
+            self.assertNotEqual(first, second)
+            self.assertIn(
+                f"Estimated transfer: about {lcd_ui.format_transfer_estimate(second)}",
+                " ".join(canvas_texts(dialog)),
+            )
+            # The estimate includes the final page switch, just like the job does.
+            expected_steps = (
+                lcd_protocol.tx_gif(list(dialog.prepared.pixels), dialog._fps)
+                + lcd_protocol.tx_page("gif")
+            )
+            self.assertAlmostEqual(second, lcd_protocol.estimate_transfer_seconds(expected_steps))
+            dialog.close()
+
+
+class LcdTransferEstimateFormatTests(unittest.TestCase):
+    def test_estimate_labels_round_up_and_are_never_zero(self):
+        self.assertEqual(lcd_ui.format_transfer_estimate(0.01), "1 second")
+        self.assertEqual(lcd_ui.format_transfer_estimate(1.434), "2 seconds")
+        self.assertEqual(lcd_ui.format_transfer_estimate(19.666), "20 seconds")
+        self.assertEqual(lcd_ui.format_transfer_estimate(60), "1 min")
+        self.assertEqual(lcd_ui.format_transfer_estimate(109.1), "1 min 50 s")
+        self.assertEqual(lcd_ui.format_transfer_estimate(362), "6 min 2 s")
 
 
 if __name__ == "__main__":

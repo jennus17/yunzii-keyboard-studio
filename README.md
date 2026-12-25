@@ -191,6 +191,10 @@ is currently being prepared. Only **Send to LCD** writes to the keyboard.
   A GIF upload can be cancelled; cancellation happens between packets, so the
   stored animation may be incomplete — send it again or clear it first.
   **Send to LCD** is a separate action from saving your edit recipe.
+- The footer shows a **rough transfer estimate** for the prepared picture or
+  GIF, including the keyboard's mandatory settling pauses. It is a guide at a
+  nominal USB report rate, not a stopwatch: retries, hubs, firmware waits, and
+  the cable can add time. The estimate does not change the transfer itself.
 - **Home**, **Picture**, and **GIF** switch pages without uploading. **Sync clock
   to this PC** sends the current date and time. **Picture** offers **Clear
   stored picture**; **GIF** offers **Clear stored GIF**. Clear actions require
@@ -202,6 +206,22 @@ Picture and GIF uploads write to LCD flash storage, so avoid unnecessary
 repeats. LCD changes are independent of the saved lighting profile. Keep the
 cable connected during transfers. Close other keyboard tools if a transfer
 times out, then reconnect USB-C and retry.
+
+### Can I customize the built-in Home screen?
+
+**Not by replacing its layout with your own design using the documented LCD
+commands today.** Home is drawn by the keyboard's firmware: it shows the clock,
+date, and status indicators, and the app can switch to it, synchronize the
+clock with the PC, and preview it. `Fn + End` switches between 12-hour and
+24-hour time.
+
+Our research found community tools that document page selection, clock sync,
+and uploads to the **Picture** and **GIF** pages; we found no public command or
+official customization guide for replacing the Home page's clock/status layout
+with a custom background or widgets. The practical route for your own artwork
+is therefore **Picture** (a still design) or **GIF** (a looping design). The
+separate power-on animation slot mentioned by community tools is not the Home
+screen and is not implemented here.
 
 ## Fn shortcuts
 
@@ -357,7 +377,7 @@ Shortcut changes use VIA dynamic-keymap commands.
   keyboard. The packaged app was also smoke-tested with real pointer input in
   demo mode: Paint → drag → palette → Fill all → Save → ordinary pattern →
   Saved per-key mix.
-- Automated suite: **216 tests**. The single-file executable is built with
+- Automated suite: **220 tests**. The single-file executable is built with
   PyInstaller; the build verifies the real `hidapi` backend imports before
   packaging.
 - Other YUNZII models, other firmware variants, vendor cloud features, and
@@ -397,7 +417,7 @@ Shortcut changes use VIA dynamic-keymap commands.
 
 ```powershell
 python -m pip install -r requirements-dev.txt
-python -m unittest discover -s tests -t . -v    # 216 tests
+python -m unittest discover -s tests -t . -v    # 220 tests
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
 

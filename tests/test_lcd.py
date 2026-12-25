@@ -548,5 +548,33 @@ class LcdRawHidTests(unittest.TestCase):
             protocol.HidTransport("x", hid_module=FakeHid(BadWrite())).write_report(b"x")
 
 
+class LcdTransferEstimateTests(unittest.TestCase):
+    def test_estimate_includes_required_pauses_and_usb_report_allowance(self):
+        picture = p.tx_picture(bytes(p.LCD_FRAME_BYTES))
+        self.assertEqual(len(picture), 552)
+        self.assertAlmostEqual(sum(step.settle for step in picture), 0.33)
+        self.assertAlmostEqual(p.estimate_transfer_seconds(picture), 1.434)
+        # Calibrated with the reference project: 4,581 reports took about 19 s.
+        gif = p.tx_gif([bytes(p.LCD_FRAME_BYTES)] * 8, 16) + p.tx_page("gif")
+        self.assertEqual(len(gif), 4583)
+        self.assertAlmostEqual(p.estimate_transfer_seconds(gif), 19.666)
+        self.assertAlmostEqual(
+            p.estimate_transfer_seconds([]), 0.0
+        )
+        with self.assertRaises(ValueError):
+            p.estimate_transfer_seconds(picture, report_seconds=-0.1)
+
+    def test_estimate_grows_with_more_gif_frames(self):
+        def estimate(count):
+            steps = p.tx_gif([bytes(p.LCD_FRAME_BYTES)] * count, 12) + p.tx_page("gif")
+            return p.estimate_transfer_seconds(steps)
+
+        self.assertLess(estimate(4), estimate(16))
+        self.assertLess(estimate(16), estimate(48))
+        self.assertGreater(estimate(48), 100)
+        # Periodic settling pauses create steps larger than the ordinary frame delta.
+        self.assertGreater(estimate(17) - estimate(16), estimate(2) - estimate(1))
+
+
 if __name__ == "__main__":
     unittest.main()

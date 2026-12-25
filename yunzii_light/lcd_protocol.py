@@ -10,6 +10,7 @@ bootloader, firmware, keymap, or other configuration.
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 LCD_WIDTH, LCD_HEIGHT = 160, 96
@@ -43,6 +44,12 @@ GIF_PAGE = 1
 GIF_MAX_FRAMES = 160
 GIF_MAX_FPS = 60
 GIF_BANK = 1024
+# A report/echo round trip is normally much faster than a display settling
+# pause. This conservative allowance is calibrated against the upstream
+# b75lcd reference, where 4,581 GIF reports took about 19 seconds end to end.
+# Keep it separate from required settle delays: retries and a busy display can
+# still make a real transfer take longer than the estimate.
+NOMINAL_REPORT_SECONDS = 0.002
 # The display module uses a special erase exchange for its GIF bank. These two
 # inner packets came from b75-tui's hardware-confirmed Clear GIF capture; they
 # are not ordinary ``inner()`` packets, so keep the literal bytes intact.
@@ -62,6 +69,21 @@ class LcdStep:
     frame: bytes
     label: str
     settle: float = 0.0
+
+
+def estimate_transfer_seconds(
+    steps: Sequence[LcdStep], *, report_seconds: float = NOMINAL_REPORT_SECONDS
+) -> float:
+    """Estimate an LCD transfer from its packets and required settling pauses.
+
+    This is a nominal time for a responsive USB connection, not a countdown or
+    a guarantee. It deliberately includes the complete packet sequence so it
+    also accounts for the periodic multi-second pauses during a GIF upload.
+    Busy replies, resends, and other software sharing the device add time.
+    """
+    if report_seconds < 0:
+        raise ValueError("report_seconds must not be negative")
+    return sum(max(0.0, step.settle) for step in steps) + len(steps) * report_seconds
 
 
 def _check_op(op: int) -> None:
