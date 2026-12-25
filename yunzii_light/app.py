@@ -10,7 +10,7 @@ import tkinter.font as tkfont
 from tkinter import messagebox
 from typing import Any, Callable
 
-from . import APP_NAME
+from . import APP_NAME, shortcuts as shortcut_model
 from .art import DYN_TAG, blend, draw_keyboard, pattern_markup, rgb_hex, rounded
 from .colorutil import hex_to_hsv, palette_hsv, parse_hex, state_hex, state_rgb
 from .constants import (
@@ -109,6 +109,15 @@ class LightStudioApp:
         self._startup_error = ""
         self._settings_dialog: Any = None
         self._lcd_dialog: Any = None
+        self._shortcuts_dialog: Any = None
+        self._shortcuts_map: Any = None
+        self._shortcuts_busy = False
+        self._shortcuts_status: dict[str, Any] = {
+            "state": "idle",
+            "action": "",
+            "message": "",
+            "demo": self.demo,
+        }
         self._lcd_busy = False
         self._lcd_page: str | None = None
         self._lcd_pending_page: str | None = None
@@ -270,7 +279,7 @@ class LightStudioApp:
                 pass
 
     def _close_dialogs(self) -> None:
-        for attr in ("_settings_dialog", "_lcd_dialog"):
+        for attr in ("_settings_dialog", "_lcd_dialog", "_shortcuts_dialog"):
             dialog = getattr(self, attr)
             if dialog is not None:
                 try:
@@ -347,6 +356,13 @@ class LightStudioApp:
                 parent=self.root,
             )
             return
+        if self.shortcuts_busy:
+            messagebox.showinfo(
+                APP_NAME,
+                "A shortcut change is still being applied. Wait for it to finish before closing.",
+                parent=self.root,
+            )
+            return
         if self.saving:
             messagebox.showinfo(APP_NAME, "Still saving your lighting settings. Try again in a moment.", parent=self.root)
             return
@@ -393,6 +409,7 @@ class LightStudioApp:
         changed_status = False
         changed_saved = False
         changed_lcd: list[dict[str, Any]] = []
+        changed_shortcuts: list[dict[str, Any]] = []
         try:
             while True:
                 event = self.service.events.get_nowait()
@@ -406,6 +423,9 @@ class LightStudioApp:
                 elif kind in ("lcd_started", "lcd_progress", "lcd_done", "lcd_error"):
                     self._handle_lcd_event(event)
                     changed_lcd.append(event)
+                elif kind in ("shortcuts_started", "shortcuts_done", "shortcuts_error"):
+                    self._handle_shortcuts_event(event)
+                    changed_shortcuts.append(event)
         except queue.Empty:
             pass
         try:
@@ -426,9 +446,14 @@ class LightStudioApp:
             self._redraw_controls()
         if changed_status and self._lcd_dialog is not None:
             self._lcd_dialog.on_lcd_event({"type": "status"})
+        if changed_status and self._shortcuts_dialog is not None:
+            self._shortcuts_dialog.on_shortcuts_event({"type": "status"})
         for lcd_event in changed_lcd:
             if self._lcd_dialog is not None:
                 self._lcd_dialog.on_lcd_event(lcd_event)
+        for shortcut_event in changed_shortcuts:
+            if self._shortcuts_dialog is not None:
+                self._shortcuts_dialog.on_shortcuts_event(shortcut_event)
         if self._closing:
             return
         self._poll_after_id = self.root.after(32, self._poll_events)
@@ -439,6 +464,9 @@ class LightStudioApp:
         elif command == "lcd":
             self.show_window()
             self.open_lcd_dialog()
+        elif command == "shortcuts":
+            self.show_window()
+            self.open_shortcuts_dialog()
         elif command == "settings":
             self.show_window()
             self.open_settings()
@@ -507,6 +535,9 @@ class LightStudioApp:
             if previous == "connected":
                 self.saving = False
                 self._save_snapshot = None
+                self._shortcuts_map = None
+                if not self.shortcuts_busy:
+                    self._shortcuts_status.update(state="idle", action="", message="")
             self._cancel_pending()
             if new_status_is_urgent(mode, self.reason):
                 self._clear_toast()
@@ -668,7 +699,13 @@ class LightStudioApp:
         return None
 
     def _dialog_closed(self, kind: str, dialog: Any) -> None:
-        attr = "_settings_dialog" if kind == "settings" else "_lcd_dialog"
+        attr = {
+            "settings": "_settings_dialog",
+            "lcd": "_lcd_dialog",
+            "shortcuts": "_shortcuts_dialog",
+        }.get(kind, "")
+        if not attr:
+            return
         if getattr(self, attr) is dialog:
             setattr(self, attr, None)
 
@@ -701,6 +738,137 @@ class LightStudioApp:
         self._lcd_dialog = LcdDialog(
             self.root, self, on_close=lambda dialog: self._dialog_closed("lcd", dialog)
         )
+
+    def open_shortcuts_dialog(self) -> None:
+        if self._closing:
+            return
+        if self._shortcuts_dialog is not None:
+            try:
+                self._shortcuts_dialog.bring_to_front()
+                return
+            except Exception:
+                self._shortcuts_dialog = None
+        from .shortcuts_ui import ShortcutsDialog
+
+        self._shortcuts_dialog = ShortcutsDialog(
+            self.root,
+            self,
+            on_close=lambda dialog: self._dialog_closed("shortcuts", dialog),
+        )
+        if self._is_connected() and not self.shortcuts_busy:
+            error = self.shortcuts_refresh()
+            if error and self._shortcuts_dialog is not None:
+                self._shortcuts_dialog.on_shortcuts_event({"type": "shortcuts_error", "message": error})
+
+    # ---- Fn shortcuts ------------------------------------------------------
+
+    @property
+    def shortcuts_busy(self) -> bool:
+        return bool(self._shortcuts_busy or getattr(self.service, "shortcuts_busy", False))
+
+    def shortcuts_snapshot(self) -> Any:
+        return self._shortcuts_map
+
+    def shortcuts_job_snapshot(self) -> dict[str, Any]:
+        return dict(self._shortcuts_status)
+
+    def _shortcuts_unavailable(self) -> str | None:
+        if self._closing:
+            return "The studio is closing."
+        if not self._is_connected():
+            return "Connect the keyboard over USB-C to read or change its shortcuts."
+        if self.shortcuts_busy:
+            return "A shortcut request is already in progress. Let it finish first."
+        return None
+
+    def shortcuts_refresh(self) -> str | None:
+        error = self._shortcuts_unavailable()
+        if error:
+            return error
+        self._shortcuts_busy = True
+        self._shortcuts_status = {
+            "state": "busy",
+            "action": "read",
+            "message": "Reading shortcuts from the keyboard…",
+            "demo": self.demo,
+        }
+        try:
+            self.service.shortcuts_read()
+        except Exception as exc:
+            message = str(exc).strip() or "Shortcuts couldn't be read."
+            self._shortcuts_busy = False
+            self._shortcuts_status.update(state="error", action="read", message=message)
+            return message
+        return None
+
+    def shortcuts_assign(self, changes: Any) -> str | None:
+        error = self._shortcuts_unavailable()
+        if error:
+            return error
+        if self._shortcuts_map is None:
+            return "Load the shortcuts first, then choose a new action."
+        try:
+            normalized = shortcut_model.validate_changes(changes)
+        except (TypeError, ValueError) as exc:
+            return str(exc) or "That shortcut change isn't valid."
+        if not normalized:
+            return None
+        self._shortcuts_busy = True
+        self._shortcuts_status = {
+            "state": "busy",
+            "action": "write",
+            "message": "Applying shortcut changes on the keyboard…",
+            "demo": self.demo,
+        }
+        try:
+            self.service.shortcuts_write(normalized)
+        except Exception as exc:
+            message = str(exc).strip() or "Shortcuts couldn't be changed."
+            self._shortcuts_busy = False
+            self._shortcuts_status.update(state="error", action="write", message=message)
+            return message
+        return None
+
+    def _handle_shortcuts_event(self, event: dict[str, Any]) -> None:
+        kind = str(event.get("type", ""))
+        action = str(event.get("action", self._shortcuts_status.get("action", "")))
+        if kind == "shortcuts_started":
+            self._shortcuts_busy = True
+            self._shortcuts_status.update(
+                state="busy",
+                action=action,
+                message=(
+                    "Applying shortcut changes on the keyboard…"
+                    if action == "write"
+                    else "Reading shortcuts from the keyboard…"
+                ),
+                demo=bool(event.get("demo", self.demo)),
+            )
+        elif kind == "shortcuts_done":
+            self._shortcuts_busy = False
+            layers = event.get("layers")
+            if layers is not None:
+                try:
+                    self._shortcuts_map = shortcut_model.normalize_snapshot(layers)
+                except (TypeError, ValueError):
+                    self._shortcuts_map = None
+            self._shortcuts_status.update(
+                state="done",
+                action=action,
+                message=(
+                    "Shortcut saved on the keyboard."
+                    if action == "write"
+                    else "Shortcuts loaded from the keyboard."
+                ),
+                demo=bool(event.get("demo", self.demo)),
+            )
+        elif kind == "shortcuts_error":
+            self._shortcuts_busy = False
+            self._shortcuts_status.update(
+                state="error",
+                action=action,
+                message=str(event.get("message", "The shortcuts request didn't finish.")),
+            )
 
     # ---- LCD customization ------------------------------------------------
 
@@ -1013,7 +1181,7 @@ class LightStudioApp:
             pass
         repaint_preview = action == "rescan" or old == "rescan"
         repaint_controls = self._is_control_hover(action) or self._is_control_hover(old)
-        repaint_header = action in ("lcd", "settings") or old in ("lcd", "settings")
+        repaint_header = action in ("lcd", "shortcuts", "settings") or old in ("lcd", "shortcuts", "settings")
         if repaint_header:
             self._redraw_header()
         if repaint_preview and not self._is_animating():
@@ -1066,6 +1234,8 @@ class LightStudioApp:
             self._on_rescan()
         elif action == "lcd":
             self.open_lcd_dialog()
+        elif action == "shortcuts":
+            self.open_shortcuts_dialog()
         elif action == "settings":
             self.open_settings()
 
@@ -1159,7 +1329,11 @@ class LightStudioApp:
 
         self._hit_header = []
         button_x = bx + 106 + 14
-        for label, action in (("Customize LCD", "lcd"), ("Settings", "settings")):
+        for label, action in (
+            ("Customize LCD", "lcd"),
+            ("Fn shortcuts", "shortcuts"),
+            ("Settings", "settings"),
+        ):
             button_w = self._status_font.measure(label) + 26
             hovered = self._hover_action == action
             rounded(c, button_x, 35, button_x + button_w, 59, 8,

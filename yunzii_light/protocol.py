@@ -1,12 +1,14 @@
-"""Minimal, deliberately narrow VIA + battery protocol support.
+"""Minimal, deliberately narrow VIA lighting, keymap and battery support.
 
 The B75 PRO MAX exposes a 64-byte raw-HID report on wired USB, with report ID
 0. VIA commands start at report byte 0 (matching QMK's ``raw_hid_receive``).
 hidapi's Windows API requires a report ID prefix on writes and removes it on
-reads; ``HidTransport`` handles that boundary. Only the lighting channel and
-the harmless save command are implemented here.
+reads; ``HidTransport`` handles that boundary. The lighting channel, the
+harmless save command, and VIA's dynamic-keymap read/write commands are
+implemented here.
 
-Nothing in this module can flash firmware, change a keymap, or reset EEPROM.
+Nothing in this module can flash firmware, reset a keymap, or erase EEPROM.
+Keymap writes are offered only through the guarded helpers in ``shortcuts.py``.
 """
 
 from __future__ import annotations
@@ -44,6 +46,9 @@ from .constants import (
 # on writes (handled by HidTransport), but returns unnumbered reports as-is.
 REPORT_SIZE = 64
 VIA_PAYLOAD_SIZE = REPORT_SIZE
+VIA_COMMAND_GET_KEYCODE = 0x04
+VIA_COMMAND_SET_KEYCODE = 0x05
+VIA_COMMAND_GET_LAYER_COUNT = 0x11
 
 
 class ViaError(RuntimeError):
@@ -362,6 +367,40 @@ class ViaDevice:
         )
         if len(reply) < 2 or reply[1] != VIA_CHANNEL_RGB_MATRIX:
             raise ProtocolError("The keyboard did not acknowledge the save request")
+
+    @staticmethod
+    def _keymap_address(layer: int, row: int, col: int) -> bytes:
+        for name, value, maximum in (("layer", layer, 255), ("row", row, 255), ("column", col, 255)):
+            if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= maximum:
+                raise ValueError(f"Keymap {name} must be an integer from 0 to {maximum}")
+        return bytes((layer, row, col))
+
+    def get_layer_count(self) -> int:
+        """Return how many dynamic keymap layers the firmware exposes."""
+        reply = self._exchange(VIA_COMMAND_GET_LAYER_COUNT)
+        if len(reply) < 2 or reply[1] == 0 or reply[1] == 0xFF:
+            raise ProtocolError("The keyboard returned no valid keymap layer count")
+        return reply[1]
+
+    def get_keycode(self, layer: int, row: int, col: int) -> int:
+        """Read one 16-bit QMK keycode from the volatile dynamic keymap."""
+        address = self._keymap_address(layer, row, col)
+        reply = self._exchange(VIA_COMMAND_GET_KEYCODE, address + b"\x00\x00")
+        if len(reply) < 6 or reply[1:4] != address:
+            raise ProtocolError("The keymap read reply did not match the requested position")
+        return (reply[4] << 8) | reply[5]
+
+    def set_keycode(self, layer: int, row: int, col: int, keycode: int) -> None:
+        """Write one 16-bit QMK keycode; callers must read it back to verify."""
+        address = self._keymap_address(layer, row, col)
+        if isinstance(keycode, bool) or not isinstance(keycode, int) or not 0 <= keycode <= 0xFFFF:
+            raise ValueError("A keycode must be an integer from 0 to 0xFFFF")
+        reply = self._exchange(
+            VIA_COMMAND_SET_KEYCODE,
+            address + bytes((keycode >> 8, keycode & 0xFF)),
+        )
+        if len(reply) < 4 or reply[1:4] != address:
+            raise ProtocolError("The keymap write was not acknowledged for the requested position")
 
     @staticmethod
     def _byte(value: int) -> int:

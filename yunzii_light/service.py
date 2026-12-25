@@ -10,6 +10,7 @@ from collections.abc import Callable
 from typing import Any
 
 from . import lcd_protocol as lcdp
+from . import shortcuts as shortcut_model
 from .constants import LightState
 from .lcd_device import LcdDevice
 from .protocol import (
@@ -33,10 +34,18 @@ class DemoDevice:
 
     is_demo = True
 
-    def __init__(self, state: LightState | None = None):
+    def __init__(
+        self,
+        state: LightState | None = None,
+        *,
+        keymap: dict[int, dict[tuple[int, int], int]] | None = None,
+        layer_count: int = 4,
+    ):
         self.state = state.copy() if state else LightState(
             brightness=215, effect=5, speed=130, hue=12, saturation=235
         )
+        self.keymap = keymap if keymap is not None else shortcut_model.stock_shortcuts()
+        self.layer_count = layer_count
         self.protocol_version = 0x000C
         self.closed = False
         self.saved_count = 0
@@ -68,6 +77,23 @@ class DemoDevice:
 
     def save(self) -> None:
         self.saved_count += 1
+
+    def get_layer_count(self) -> int:
+        return self.layer_count
+
+    def get_keycode(self, layer: int, row: int, col: int) -> int:
+        if layer not in self.keymap:
+            raise ValueError(f"No dynamic keymap layer {layer}")
+        return self.keymap[layer].get((row, col), shortcut_model.TRANSPARENT)
+
+    def set_keycode(self, layer: int, row: int, col: int, keycode: int) -> None:
+        if layer not in self.keymap:
+            raise ValueError(f"No dynamic keymap layer {layer}")
+        if not 0 <= row <= 5 or not 0 <= col <= 14:
+            raise ValueError("Invalid keymap position")
+        if isinstance(keycode, bool) or not isinstance(keycode, int) or not 0 <= keycode <= 0xFFFF:
+            raise ValueError("Invalid keycode")
+        self.keymap[layer][(row, col)] = keycode
 
     def close(self) -> None:
         self.closed = True
@@ -115,6 +141,8 @@ class LightService:
         self._demo_state = demo_state
         self._status_key: Any = None
         self._lcd_busy = False
+        self._shortcuts_busy = False
+        self._demo_keymap = shortcut_model.stock_shortcuts()
 
     # ---- public API -----------------------------------------------------
 
@@ -185,6 +213,21 @@ class LightService:
 
     def lcd_clear_picture(self) -> None:
         self._submit("lcd", {"action": "delete_picture"})
+
+    # ---- Fn shortcut keymap jobs (also on the HID thread) ------------------
+
+    @property
+    def shortcuts_busy(self) -> bool:
+        return self._shortcuts_busy
+
+    def shortcuts_read(self) -> None:
+        self._submit("shortcuts", {"action": "read"})
+
+    def shortcuts_write(self, changes: Any) -> None:
+        normalized = shortcut_model.validate_changes(changes)
+        if not normalized:
+            raise ValueError("No shortcut changes were supplied")
+        self._submit("shortcuts", {"action": "write", "changes": normalized})
 
     def close(self, timeout: float = 2.0) -> None:
         self._stop.set()
@@ -260,6 +303,12 @@ class LightService:
                             "Connect the keyboard over USB-C before sending anything to its LCD.",
                         )
                         continue
+                    if action == "shortcuts":
+                        self._emit_shortcuts_error(
+                            payload,
+                            "Connect the keyboard over USB-C to read or change its shortcuts.",
+                        )
+                        continue
                     if action == "reconnect":
                         next_scan = 0.0
                         next_battery = 0.0
@@ -272,7 +321,7 @@ class LightService:
 
                     next_scan = now + self._scan_interval
                     if self.demo:
-                        device = DemoDevice(self._demo_state)
+                        device = DemoDevice(self._demo_state, keymap=self._demo_keymap)
                         device.handshake()
                         state = device.get_state()
                         self._emit_connected(state, device.protocol_version)
@@ -342,6 +391,20 @@ class LightService:
                         except Exception as exc:
                             log.exception("Could not prepare the LCD job")
                             self._emit_lcd_error(payload, f"That file couldn't be sent: {exc}")
+                        continue
+                    if action == "shortcuts":
+                        try:
+                            self._run_shortcuts_job(device, payload)
+                        except ViaError as exc:
+                            self._emit_shortcuts_error(payload, self._friendly_shortcuts_error(exc))
+                            self._connection_failed(device, exc)
+                            device = None
+                            state = None
+                            next_scan = time.monotonic() + 0.05
+                            next_battery = 0.0
+                        except Exception as exc:
+                            log.exception("Could not apply the shortcut job")
+                            self._emit_shortcuts_error(payload, f"That shortcut change couldn't be applied: {exc}")
                         continue
                     try:
                         if action == "set":
@@ -525,6 +588,58 @@ class LightService:
             )
         finally:
             self._lcd_busy = False
+
+    # ---- shortcut worker helpers --------------------------------------------
+
+    def _emit_shortcuts_error(self, job: Any, message: str) -> None:
+        details = job if isinstance(job, dict) else {}
+        self._emit(
+            {
+                "type": "shortcuts_error",
+                "action": details.get("action", ""),
+                "message": message,
+            }
+        )
+
+    @staticmethod
+    def _friendly_shortcuts_error(exc: ViaError) -> str:
+        detail = str(exc).strip() or exc.__class__.__name__
+        return f"The keyboard didn't answer the shortcut request ({detail}). Reconnect USB-C and try again."
+
+    def _run_shortcuts_job(self, device: Any, job: dict[str, Any]) -> None:
+        action = str(job.get("action", ""))
+        if action not in ("read", "write"):
+            raise ValueError(f"Unknown shortcut action: {action!r}")
+        self._shortcuts_busy = True
+        self._emit({"type": "shortcuts_started", "action": action, "demo": self.demo})
+        try:
+            if self.demo:
+                layer_count = int(device.get_layer_count())
+                if layer_count <= shortcut_model.HIGHEST_SAFE_LAYER:
+                    raise RuntimeError("Windows/macOS Fn layers were not found")
+                if action == "write":
+                    for layer, row, col, code in job["changes"]:
+                        device.set_keycode(layer, row, col, code)
+                snapshot = shortcut_model.stock_shortcuts()
+                for layer in shortcut_model.EDITABLE_LAYERS:
+                    snapshot[layer] = {
+                        coord: int(device.get_keycode(layer, *coord))
+                        for coord in shortcut_model.EDITABLE_COORDS
+                    }
+            elif action == "read":
+                snapshot = shortcut_model.read_shortcuts(device)
+            else:
+                snapshot = shortcut_model.write_shortcuts(device, job["changes"])
+            self._emit(
+                {
+                    "type": "shortcuts_done",
+                    "action": action,
+                    "layers": shortcut_model.event_snapshot(snapshot),
+                    "demo": self.demo,
+                }
+            )
+        finally:
+            self._shortcuts_busy = False
 
     def _probe_receiver(self) -> tuple[bool, int | None]:
         try:

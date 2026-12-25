@@ -427,14 +427,14 @@ class TrayTests(unittest.TestCase):
         entries = [item for item in icon.menu.items if item is not Menu.SEPARATOR]
         self.assertEqual(
             [item.text for item in entries],
-            ["Open Light Studio", "Customize LCD…", "Settings…", "Quit Light Studio"],
+            ["Open Light Studio", "Customize LCD…", "Fn shortcuts…", "Settings…", "Quit Light Studio"],
         )
-        self.assertEqual([item.default for item in entries], [True, False, False, False])
+        self.assertEqual([item.default for item in entries], [True, False, False, False, False])
         for item in entries:
             self.assertEqual(item.action(icon, item), None)
         self.assertEqual(
-            [commands.get_nowait() for _ in range(4)],
-            ["show", "lcd", "settings", "quit"],
+            [commands.get_nowait() for _ in range(5)],
+            ["show", "lcd", "shortcuts", "settings", "quit"],
         )
         self.assertTrue(tray.notify("Still here", "Yunzii"))
         self.assertEqual(icon.notifications, [("Still here", "Yunzii")])

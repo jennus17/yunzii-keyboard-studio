@@ -3,11 +3,10 @@
 A focused Windows desktop app for the **YUNZII B75 PRO MAX** keyboard. Control
 the stock RGB lighting — 20 effects, color, brightness, and speed — and
 customize the keyboard's built-in **160 × 96 LCD**: send your own picture or
-GIF, switch its screen, sync its clock, and clear a stored picture. Version
-1.2 also added the notification-area controls, optional Windows startup, and a
-preview rotary knob that follows Windows master volume. Version 1.2.1 brings
-the LCD preview in line with the physical keyboard's dark clock-and-status
-screen, set into its ivory deck beside the rotary knob.
+GIF, switch its screen, sync its clock, and clear a stored picture. It can also
+read and customize the keyboard's real **Windows and macOS Fn shortcuts**.
+Version 1.3 adds the Fn shortcut editor alongside the LCD, tray, startup, and
+master-volume preview features from earlier releases.
 
 The old preview-only keycap editor has been **removed**. Customizing the
 preview's fake keycaps is not the same as customizing the keyboard's LCD. The
@@ -134,6 +133,35 @@ lighting profile, and changing the lighting does not overwrite your LCD picture.
 If you unplug or the LCD stops responding, reconnect USB-C and try again. Only
 one LCD operation runs at a time.
 
+### Customize the Fn shortcuts
+
+Connect over USB-C and click **Fn shortcuts** in the main header (or choose it
+from the tray menu). Light Studio reads the two Fn layers from the keyboard's
+VIA dynamic keymap: **Windows** (layer 1) and **macOS** (layer 3).
+
+![The Fn shortcuts editor showing the Windows layer](docs/fn-shortcuts.png)
+
+- Pick a layer, then select one of its assigned Fn keys on the left. The
+  current action is highlighted; the printed shortcut chart from the manual is
+  built into this list.
+- Choose an action on the right to reassign that key. Lighting, LCD page and
+  clock controls, Bluetooth host selection, 2.4 GHz, OS switching, media keys,
+  Windows-key lock, and battery level are available in the picker. A deliberate
+  omission is the keyboard's **Reset** action, so it cannot be assigned by a
+  stray click.
+- Each new assignment is written to the Fn layer, read back to verify it, and
+  persists immediately in the keyboard's EEPROM. There is no separate save
+  button. If a write or verification fails, Light Studio rolls back the
+  bindings it changed in that click and reports the problem.
+- **Refresh** reads both layers again. **Restore stock** needs a second click
+  to confirm, then puts both Fn layers back to the captured factory actions.
+  This is the built-in table for the B75 PRO MAX, not a firmware download.
+
+Only the existing Fn positions in layers 1 and 3 are written. Your normal
+typing layers, the Fn key itself, lighting, and LCD contents are left alone.
+Fn shortcuts also need a wired USB-C connection; the 2.4G receiver cannot
+change them.
+
 ### Settings, the tray, startup, and volume
 
 Open **Settings** from the main header or from the tray menu.
@@ -168,15 +196,15 @@ Open **Settings** from the main header or from the tray menu.
   paused.
 
 The tray menu contains **Open Light Studio** (also the icon's default action),
-**Customize LCD…**, **Settings…**, and **Quit Light Studio**. The app needs a
-working notification area to stay resident; if tray startup fails it continues
-as a normal window and closing still exits cleanly.
+**Customize LCD…**, **Fn shortcuts…**, **Settings…**, and **Quit Light
+Studio**. The app needs a working notification area to stay resident; if tray
+startup fails it continues as a normal window and closing still exits cleanly.
 
 ### A few useful details
 
 - The 20 pattern names are friendly names for the stock firmware's 20 VIA RGB
   Matrix modes. The app sends those modes' numeric IDs directly; it does not
-  upload animation frames, change the LCD, or flash custom keyboard firmware.
+  flash custom keyboard firmware.
 - Color controls are most obvious in *Solid color* and other color-aware
   patterns. Some rainbow or reactive effects use their own colors and may
   react to hue only subtly, or not at all.
@@ -204,8 +232,8 @@ Target device: **YUNZII B75 PRO MAX with stock QMK/VIA firmware**, wired USB
 VID/PID `28E9:31C8`, raw HID usage page `0xFF60`, usage `0x61`, report ID 0.
 The lighting uses VIA protocol `0x000C` and the standard VIA RGB Matrix
 custom channel. The LCD uses the same wired raw-HID collection with its
-separate 63-byte vendor command format. Neither needs the VIA or Yunzii web
-tools at runtime.
+separate 63-byte vendor command format. Fn shortcuts use VIA's dynamic-keymap
+commands. None of these features needs the VIA or Yunzii web tools at runtime.
 
 On the development machine:
 
@@ -217,7 +245,10 @@ On the development machine:
   keyboard during this verification, to avoid replacing its stored screen;
   they are covered by protocol tests, simulated-HID transport tests, and the
   demo UI workflow. The upstream `yunzii-b75-lcd` project documents still
-  picture upload as confirmed on the B75 hardware.
+  picture upload as confirmed on the B75 hardware. The keyboard's Windows and
+  macOS Fn layers were read from real hardware and matched the factory tables
+  in the app; shortcut writes were verified with simulated VIA devices rather
+  than changing this keyboard's bindings.
 - When only the **2.4G receiver** (`056D:C077`) is attached, Light Studio
   enumerates it, shows its read-only battery status, and clearly directs you to
   USB-C. 2.4G and Bluetooth lighting/LCD commands are out of scope.
@@ -226,9 +257,9 @@ On the development machine:
   covered by the automated test suite. Windows startup is tested with a real
   per-user registry entry under a separate test value name; the settings,
   startup, and volume interactions have also been rendered in the GUI.
-- The single-file v1.2.1 executable is built with PyInstaller and smoke-tested.
-  Version 1.2.1 refines the Home preview to match the physical clock-and-status
-  screen. It retains the LCD customization from 1.2 and the tray, startup, and
+- The single-file v1.3.0 executable is built with PyInstaller and smoke-tested.
+  Version 1.3 adds the real Fn shortcut editor and preview page behavior from
+  1.2.1, along with the LCD customization from 1.2 and the tray, startup, and
   volume features added in 1.1.
 
 Only the B75 PRO MAX's stock lighting and LCD are targeted. Reflashed firmware,
@@ -254,6 +285,8 @@ preview reports volume as unavailable.
 | My GIF plays at the wrong speed or is missing frames | Adjust **GIF playback FPS**. GIFs are capped at 160 frames and long ones are sampled evenly; use a shorter GIF for every frame. |
 | The LCD is stuck on “busy” or the app will not close | Wait for the transfer to finish. Do not unplug the keyboard mid-transfer. If it times out, reconnect USB-C and retry. |
 | I clicked Clear stored picture once and nothing was deleted | That is the confirmation step. Click it again to remove the picture on the LCD. |
+| Fn shortcuts says it needs USB-C while the dongle is attached | Shortcut reads and writes use the keyboard's wired VIA interface. Plug in the USB-C data cable and choose Refresh. |
+| A shortcut change was rejected or did not stick | Close other VIA/QMK tools, reconnect the USB-C cable, and refresh. Light Studio reads the value back and restores what it changed if verification fails. Restore stock only resets the two Fn layers, not the rest of your keyboard. |
 | No tray icon after closing the window | Check the hidden-icons overflow in the notification area. If the tray could not start, the app closes normally instead of living hidden. Use **Open Light Studio** from the tray menu, or launch with `--minimized` only once the tray is working. |
 | The knob rests or says “WINDOWS VOLUME · unavailable” | Windows did not provide a default audio output reading. Check the output device/audio service. The app still controls the keyboard normally. |
 | Start with Windows does not find the app after moving the executable | Re-enable **Start with Windows** from the executable’s new location so the Run entry points at it. |
@@ -262,7 +295,7 @@ preview reports volume as unavailable.
 
 ```powershell
 python -m pip install -r requirements-dev.txt
-python -m unittest discover -s tests -t . -v    # 112 tests
+python -m unittest discover -s tests -t . -v    # 128 tests
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
 
@@ -280,12 +313,14 @@ fallbacks are non-fatal.
 | `yunzii_light/lcd_device.py` | Echo-checked LCD transport with bounded retries and settling delays |
 | `yunzii_light/lcd_image.py` | Still/GIF loading, fit modes, rotation, sampling, and RGB565 conversion |
 | `yunzii_light/lcd_ui.py` | **Customize LCD** window, local preview, file controls, and job status |
+| `yunzii_light/shortcuts.py` | Captured Fn-layer tables, action catalog, validation, and rollback-safe keymap edits |
+| `yunzii_light/shortcuts_ui.py` | **Fn shortcuts** window for Windows and macOS layers |
 | `yunzii_light/service.py` | Background connection loop, hot-plug recovery, lighting batching, LCD worker, demo device |
 | `yunzii_light/constants.py` | Pattern catalog, palette, VIA IDs and the `LightState` model |
 | `yunzii_light/colorutil.py` | Hex parsing and the HSV/RGB conversions shared by UI and protocol |
 | `yunzii_light/art.py` | Canvas drawing for the keyboard, volume knob, and illustrative animated previews |
 | `yunzii_light/layout.py` | Physical B75 PRO MAX key layout |
-| `yunzii_light/app.py` | Tkinter interface and interaction logic, tray/volume lifecycle, LCD job dispatch |
+| `yunzii_light/app.py` | Tkinter interface and interaction logic, tray/volume lifecycle, LCD and shortcut job dispatch |
 | `yunzii_light/settings.py` | Per-user preferences, migration from v1, and atomic JSON store |
 | `yunzii_light/settings_ui.py` | Settings window |
 | `yunzii_light/startup.py` | HKCU Run registration and startup command builder |
@@ -318,3 +353,12 @@ but never marks an upload complete until every step has been acknowledged.
 The LCD command work is adapted from the MIT-licensed
 [`yunzii-b75-lcd`](https://github.com/syauqi/yunzii-b75-lcd) project; see
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
+The shortcut editor uses VIA's dynamic-keymap protocol: layer count (`0x11`),
+get keycode (`0x04`), and set keycode (`0x05`) on the wired endpoint. A set
+request carries layer, row, column, and a big-endian 16-bit keycode; the app
+checks its acknowledgement, reads it back, and restores earlier values if a
+later verification fails. QMK's dynamic-keymap setter commits to EEPROM, so
+shortcut edits persist without a separate save command. The app only reads and
+writes the 33 Windows Fn positions and the 30 macOS Fn positions captured from
+this keyboard.

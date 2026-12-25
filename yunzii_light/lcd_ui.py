@@ -65,8 +65,13 @@ class LcdDialog:
         self._closed = False
         self.hit_boxes: dict[str, tuple[float, float, float, float]] = {}
         self._prepared: Any = None
+        self._picture: Any = None
+        self._animation: Any = None
         self._source_path: Path | None = None
         self._source_kind: str | None = None
+        # The preview follows whichever LCD screen is selected. Pictures and
+        # animations stay cached locally, so switching tabs is instantaneous.
+        self._preview_page = self.app.lcd_current_page() or "home"
         self._fit = "fit"
         self._rotation = 0
         self._fps: int | None = None
@@ -139,6 +144,10 @@ class LcdDialog:
         return self._fps
 
     @property
+    def preview_page(self) -> str:
+        return self._preview_page
+
+    @property
     def closed(self) -> bool:
         return self._closed
 
@@ -184,8 +193,10 @@ class LcdDialog:
             self._redraw()
             return False
         self._prepared = prepared
+        self._picture = prepared
         self._source_path = Path(path)
         self._source_kind = "picture"
+        self._preview_page = "picture"
         self._fps = None
         self._frame_index = 0
         self._confirm_clear = False
@@ -202,8 +213,10 @@ class LcdDialog:
             self._redraw()
             return False
         self._prepared = prepared
+        self._animation = prepared
         self._source_path = Path(path)
         self._source_kind = "gif"
+        self._preview_page = "gif"
         self._fps = prepared.fps
         self._frame_index = 0
         self._confirm_clear = False
@@ -229,10 +242,21 @@ class LcdDialog:
                 )
         except Exception as exc:
             self._prepared, self._fps = old_prepared, old_fps
+            if self._source_kind == "picture":
+                self._picture = None
+            else:
+                self._animation = None
             self._source_error("animation" if self._source_kind == "gif" else "picture", exc)
             self._redraw()
             return False
         self._prepared = prepared
+        if self._source_kind == "picture":
+            self._picture = prepared
+        else:
+            self._animation = prepared
+        # Editing fit or rotation is a preview action, so bring that source in
+        # view even when the user was looking at another LCD tab.
+        self._preview_page = self._source_kind
         if self._source_kind == "gif":
             self._fps = prepared.fps
             if self._frame_index >= len(prepared.frames):
@@ -292,6 +316,7 @@ class LcdDialog:
         if error:
             self._set_message(str(error), error=True)
         else:
+            self._preview_page = page
             self._message = ""
             self._message_error = False
             self._success_message = ""
@@ -387,6 +412,9 @@ class LcdDialog:
             self._message_error = False
             self._job_error = ""
             self._confirm_clear = False
+            action = str(event.get("action", snapshot.get("action", "")))
+            if action in ("page", "upload_picture", "upload_gif", "delete_picture"):
+                self._preview_page = self.app.lcd_current_page() or "home"
             if self._source_kind in ("picture", "gif"):
                 self._frame_index = 0
         elif kind == "lcd_error":
@@ -394,6 +422,9 @@ class LcdDialog:
             self._message = ""
             self._message_error = False
             self._success_message = ""
+            action = str(event.get("action", snapshot.get("action", "")))
+            if action == "page":
+                self._preview_page = self.app.lcd_current_page() or "home"
         self._redraw()
 
     # ----- drawing helpers -------------------------------------------------
@@ -458,15 +489,21 @@ class LcdDialog:
         c.create_line(94, 138.5, 465, 138.5, fill="#29393A", width=1,
                       tags=("lcd_device",))
         self._photo = None
-        if self._prepared is None:
+        page = self._preview_page
+        if page == "home":
             self._draw_home_screen(c)
+        elif page == "picture" and self._picture is None:
+            self._draw_page_placeholder(c, "picture")
+        elif page == "gif" and self._animation is None:
+            self._draw_page_placeholder(c, "gif")
         else:
+            source = self._picture if page == "picture" else self._animation
             try:
-                if self._source_kind == "gif":
-                    frames = self._prepared.frames
+                if page == "gif":
+                    frames = source.frames
                     frame = frames[self._frame_index % len(frames)]
                 else:
-                    frame = self._prepared.image
+                    frame = source.image
                 resized = frame.convert("RGB").resize(
                     (SCREEN_W, SCREEN_H), Image.Resampling.NEAREST
                 )
@@ -474,11 +511,54 @@ class LcdDialog:
                 c.create_image(SCREEN_X, SCREEN_Y, anchor="nw", image=self._photo,
                                tags=("lcd_photo",))
             except Exception as exc:
-                self._prepared = None
+                if page == "picture":
+                    self._picture = None
+                else:
+                    self._animation = None
+                if self._source_kind == page:
+                    self._prepared = None
                 self._set_message(f"Couldn't preview that file: {exc}", error=True)
-                self._draw_home_screen(c)
+                self._draw_page_placeholder(c, page)
         # The knob sits alongside the screen and in front of the ivory deck.
         self._draw_knob(c)
+
+    def _draw_page_placeholder(self, c: tk.Canvas, page: str) -> None:
+        """An empty-state screen that makes Home / Picture / GIF unmistakable."""
+        x1, y1, x2, y2 = SCREEN_X, SCREEN_Y, SCREEN_X + SCREEN_W, SCREEN_Y + SCREEN_H
+        tags = ("lcd_placeholder",)
+        for index in range(10):
+            top = y1 + SCREEN_H * index / 10
+            bottom = y1 + SCREEN_H * (index + 1) / 10
+            c.create_rectangle(x1, top, x2, bottom, outline="",
+                               fill=blend("#0B1B26", "#050A10", index / 9),
+                               tags=tags)
+        accent = LCD_CYAN if page == "picture" else LCD_MINT
+        cx, cy = x1 + SCREEN_W / 2, y1 + 76
+        if page == "picture":
+            # A small landscape / photo glyph.
+            rounded(c, cx - 43, cy - 29, cx + 43, cy + 29, 8, fill="#0B202C",
+                    outline=accent, width=2.2, tag=tags)
+            c.create_oval(cx - 31, cy - 18, cx - 19, cy - 6, fill=accent, outline="", tags=tags)
+            c.create_polygon(cx - 34, cy + 20, cx - 13, cy - 2, cx + 1, cy + 12,
+                             cx + 13, cy + 1, cx + 35, cy + 20, fill=accent, outline="",
+                             width=0, tags=tags)
+        else:
+            # A mini film strip with a play triangle.
+            rounded(c, cx - 43, cy - 28, cx + 43, cy + 28, 8, fill="#0B2021",
+                    outline=accent, width=2.2, tag=tags)
+            for offset in (-31, 27):
+                for hole in (-18, -6, 6, 18):
+                    rounded(c, cx + offset, cy + hole - 3, cx + offset + 4, cy + hole + 3,
+                            1.2, fill=accent, outline="", width=0, tag=tags)
+            c.create_polygon(cx - 10, cy - 12, cx - 10, cy + 12, cx + 13, cy,
+                             fill=accent, outline="", width=0, tags=tags)
+        c.create_text(cx, y1 + 133, text=f"{page.upper()} SCREEN", fill=accent,
+                      font=self.font_overline, tags=("lcd_placeholder", "lcd_placeholder_text"))
+        action = "Choose a picture below to see it here." if page == "picture" else "Choose a GIF below to see it move here."
+        c.create_text(cx, y1 + 158, text=action, fill=LCD_TEXT, font=self.font_body,
+                      tags=("lcd_placeholder", "lcd_placeholder_text"))
+        c.create_text(cx, y1 + 179, text="Local preview · nothing is sent yet",
+                      fill="#8297A9", font=self.font_small, tags=("lcd_placeholder",))
 
     def _draw_knob(self, c: tk.Canvas) -> None:
         """The silver bezel and ivory cap of the volume knob, in local preview art."""
@@ -611,7 +691,7 @@ class LcdDialog:
         snapshot = self.app.lcd_job_snapshot()
         busy = bool(self.app.lcd_busy or snapshot.get("state") == "busy")
         can_control = bool(self.app._is_connected() and not busy)
-        page = self.app.lcd_current_page()
+        page = self._preview_page
         has_source = self._prepared is not None
 
         # Header.
@@ -626,12 +706,16 @@ class LcdDialog:
         # Preview card.
         rounded(c, 24, 88, 560, 406, 16, fill=CARD, outline=CARD_EDGE, width=1)
         c.create_text(42, 106, anchor="w", text="LCD PREVIEW", fill=MUTED, font=self.font_overline)
-        if self._prepared is None:
+        if page == "home":
             badge = "HOME  ·  ILLUSTRATION"
-        elif self._source_kind == "gif":
-            badge = f"GIF  ·  {len(self._prepared.frames)} FRAMES"
-        else:
+        elif page == "gif" and self._animation is not None:
+            badge = f"GIF  ·  {len(self._animation.frames)} FRAMES"
+        elif page == "picture" and self._picture is not None:
             badge = "PICTURE  ·  LOCAL PREVIEW"
+        elif page == "gif":
+            badge = "GIF  ·  NO FILE YET"
+        else:
+            badge = "PICTURE  ·  NO FILE YET"
         c.create_text(542, 106, anchor="e", text=badge, fill=ACCENT, font=self.font_overline)
         self._draw_preview(c)
 
@@ -767,13 +851,13 @@ class LcdDialog:
             except tk.TclError:
                 pass
             self._home_after_id = None
-        if self._closed or busy or self._prepared is not None:
+        if self._closed or busy or self._preview_page != "home":
             return
         self._home_after_id = self.window.after(1000, self._tick_home_clock)
 
     def _tick_home_clock(self) -> None:
         self._home_after_id = None
-        if self._closed or self.app.lcd_busy or self._prepared is not None:
+        if self._closed or self.app.lcd_busy or self._preview_page != "home":
             return
         self._redraw()
 
@@ -784,21 +868,21 @@ class LcdDialog:
             except tk.TclError:
                 pass
             self._anim_after_id = None
-        if self._closed or busy or self._source_kind != "gif" or self._prepared is None:
+        if self._closed or busy or self._preview_page != "gif" or self._animation is None:
             return
-        frames = self._prepared.frames
+        frames = self._animation.frames
         if len(frames) <= 1:
             return
-        delay = max(30, int(round(1000 / max(1, self._prepared.fps))))
+        delay = max(30, int(round(1000 / max(1, self._animation.fps))))
         self._anim_after_id = self.window.after(delay, self._advance_frame)
 
     def _advance_frame(self) -> None:
         self._anim_after_id = None
         if self._closed or self.app.lcd_busy:
             return
-        if self._source_kind != "gif" or self._prepared is None:
+        if self._preview_page != "gif" or self._animation is None:
             return
-        frames = self._prepared.frames
+        frames = self._animation.frames
         if len(frames) <= 1:
             return
         self._frame_index = (self._frame_index + 1) % len(frames)
@@ -811,7 +895,7 @@ class LcdDialog:
         except tk.TclError:
             return
         self._anim_after_id = self.window.after(
-            max(30, int(round(1000 / max(1, self._prepared.fps)))), self._advance_frame
+            max(30, int(round(1000 / max(1, self._animation.fps)))), self._advance_frame
         )
 
     # ----- lifecycle --------------------------------------------------------
