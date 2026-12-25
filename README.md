@@ -150,33 +150,53 @@ Settings. The preview is local; nothing is sent until you press **Send to LCD**.
 
 ![The LCD Home preview with live date and clock](docs/lcd-home.png)
 
-![The LCD customizer with a prepared picture](docs/lcd-customizer.png)
+![The LCD workbench adjusting a picture with a before-adjustments reference beside the live 160 × 96 preview](docs/lcd-customizer.png)
 
-- **Home** is modeled on the keyboard's built-in screen: date, clock, battery
-  glyph, and status indicators. Its date and clock follow the PC clock in real
-  time; the battery glyph is illustrative, not a live reading.
+The built-in Home screen follows the PC's date and clock for its local preview;
+its battery glyph is illustrative. **Picture** and **GIF** show the frame that
+is currently being prepared. Only **Send to LCD** writes to the keyboard.
+
 - **Choose picture…** accepts PNG, JPEG, BMP, WebP, or TIFF. **Choose GIF…**
-  accepts animated GIFs. The dialog also offers built-in demo files for
-  simulated mode.
+  accepts animated GIFs. The editor always shows a **Source · Before
+  adjustments** reference beside your edited preview, so you can compare
+  brightness and framing changes. Built-in demo files are available in
+  simulated mode. Your original PNG or GIF is never modified.
 - **Fit** shows the whole image with black bars, **Fill** crops to cover the
   160 × 96 screen, and **Stretch** ignores aspect ratio. **Rotation** supports
   90°, 180°, and 270°.
-- **GIF playback FPS** is adjustable from 1–60. **GIF upload size** offers
-  **Fast · 48 frames** (default) and **Full · 160 frames**. Long GIFs are
-  sampled evenly; changing the frame cap updates the suggested FPS to preserve
-  overall duration. Upload speed depends on the keyboard's mandatory settling
-  delays, so full-length GIFs take substantially longer. The local preview
-  caches its resized frames, advances on a steady clock, and keeps that clock
-  across loop boundaries and redraws, so the preview does not hitch at the loop
-  or restart after a hover. Other HID status checks run in the background.
+- **Adjust image** adds **Brightness** (−100…+100%), **Gamma** (0.5…2.0×),
+  **Zoom** (1.0…3.0×), and horizontal/vertical **Pan**. The zoom and pan
+  controls switch to Fill mode when you begin framing; **Reset framing**
+  returns to 1.0× centered. **Reset color** clears brightness and gamma. These
+  edits apply to the LCD copy only.
+- **GIF timing** includes inclusive **first/last-frame trim** buttons and
+  sliders. **Uniform · steady FPS** samples the kept frames evenly and lets
+  you choose 1–60 FPS. **Original timing · auto FPS** picks one display rate
+  and repeats frames to approximate the GIF's own per-frame delays. For a
+  trimmed GIF, previews and uploads include only its selected frames.
+- **GIF upload size** offers **Fast · 48 frames** (default) and **Full · 160
+  frames**. Changing the cap updates how many frames are sent. Upload speed
+  depends on the keyboard's mandatory settling delays, so full-length GIFs
+  take substantially longer. The preview caches resized frames and advances
+  on a steady clock across loop boundaries, pauses, and step buttons. You can
+  also use **Pause/Play**, **Prev/Next**, Space, and the Left/Right arrows to
+  inspect frames. Changes made while dragging a slider are applied once the
+  drag settles instead of decoding the source on every mouse move.
+- **Recent files · reopen with your saved look** remembers your last six
+  opened files and their framing, color, trim, and timing settings locally on
+  this PC. Reopening a file restores that recipe; it is only a local editing
+  convenience. A missing file is removed from the list when selected. No
+  file contents are stored in settings.
 - **Send to LCD** replaces the stored picture or GIF and switches to that page.
   A GIF upload can be cancelled; cancellation happens between packets, so the
   stored animation may be incomplete — send it again or clear it first.
+  **Send to LCD** is a separate action from saving your edit recipe.
 - **Home**, **Picture**, and **GIF** switch pages without uploading. **Sync clock
-  to this PC** sends the current date and time.
-- Screen-specific quick actions: **Home** offers clock sync; **Picture** also
-  offers **Clear stored picture**; **GIF** offers **Clear stored GIF**. Clear
-  actions require a second click and remove only the stored media for that page.
+  to this PC** sends the current date and time. **Picture** offers **Clear
+  stored picture**; **GIF** offers **Clear stored GIF**. Clear actions require
+  a second click and remove only the stored media for that page.
+
+![The GIF timing workspace with a trimmed frame range, Pause and step controls](docs/lcd-gif-timing.png)
 
 Picture and GIF uploads write to LCD flash storage, so avoid unnecessary
 repeats. LCD changes are independent of the saved lighting profile. Keep the
@@ -337,7 +357,7 @@ Shortcut changes use VIA dynamic-keymap commands.
   keyboard. The packaged app was also smoke-tested with real pointer input in
   demo mode: Paint → drag → palette → Fill all → Save → ordinary pattern →
   Saved per-key mix.
-- Automated suite: **193 tests**. The single-file executable is built with
+- Automated suite: **216 tests**. The single-file executable is built with
   PyInstaller; the build verifies the real `hidapi` backend imports before
   packaging.
 - Other YUNZII models, other firmware variants, vendor cloud features, and
@@ -358,6 +378,8 @@ Shortcut changes use VIA dynamic-keymap commands.
 | LCD send does nothing | Confirm the header says **Connected · wired USB**, keep the cable attached, close other keyboard tools, then retry. |
 | LCD picture is cropped or stretched | Choose **Fit**, or adjust **Rotation**. **Fill** intentionally crops; **Stretch** changes proportions. |
 | GIF is slow or missing frames | Use **Fast · 48 frames**, shorten the GIF, or increase **GIF playback FPS**. Long GIFs are sampled to the selected frame cap. |
+| GIF timing preview does not match every source frame exactly | **Original timing** repeats frames at one display rate to approximate the trimmed GIF's delays; use **Uniform** at your chosen FPS for an exact even cadence. |
+| A color or framing change is not sent yet | The preview and saved local recipe update automatically; press **Send to LCD** when you are ready to write the prepared image or GIF to the keyboard. |
 | Cancelled GIF looks wrong | Cancellation stops between packets and may leave an incomplete animation. Send it again or use **Clear stored GIF**. |
 | Clear action did not delete media | It needs a second click to confirm. Picture and GIF clears are separate. |
 | Shortcut editor asks for USB-C | Shortcut reads/writes use the wired VIA interface. Attach USB-C, choose the right layer, and press **Refresh**. |
@@ -375,7 +397,7 @@ Shortcut changes use VIA dynamic-keymap commands.
 
 ```powershell
 python -m pip install -r requirements-dev.txt
-python -m unittest discover -s tests -t . -v    # 193 tests
+python -m unittest discover -s tests -t . -v    # 216 tests
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
 
@@ -386,7 +408,7 @@ The build script runs all tests, then creates the one-file executable at
 | --- | --- |
 | `yunzii_light/protocol.py` | HidApi transport, stock VIA RGB Matrix, VialRGB Direct framing/detection, raw reports, receiver battery query |
 | `yunzii_light/perkey.py`, `perkey_ui.py` | 85-LED mapping, rounded-keycap hit testing, paint/fill, 12 gradients, and the Per-key colors editor |
-| `yunzii_light/lcd_protocol.py`, `lcd_device.py`, `lcd_image.py`, `lcd_ui.py` | Validated LCD packets, transport, image/GIF preparation, and the LCD window |
+| `yunzii_light/lcd_protocol.py`, `lcd_device.py`, `lcd_image.py`, `lcd_ui.py` | Validated LCD packets and transport; local picture/GIF workbench with framing, brightness/gamma, trimmed source timing, playback, and recent edit recipes |
 | `yunzii_light/shortcuts.py`, `shortcuts_ui.py` | Fn-layer tables, action catalog, rollback-safe edits, and the shortcut window |
 | `yunzii_light/service.py` | Connection loop, recovery, lighting batches, LCD/shortcut/per-key jobs, and demo device |
 | `yunzii_light/constants.py`, `colorutil.py`, `art.py`, `layout.py` | Effects/palette/model, color conversions, keyboard drawing, physical layout |

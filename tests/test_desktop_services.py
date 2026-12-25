@@ -15,6 +15,7 @@ from yunzii_light import art, startup
 from yunzii_light.settings import (
     AppSettings,
     MemorySettingsStore,
+    SETTINGS_VERSION,
     SettingsStore,
     default_settings_path,
 )
@@ -67,7 +68,7 @@ class SettingsTests(unittest.TestCase):
              "display": {"keys": {"0": {"legend": "LAUNCH", "color": "#112233"}}}}
         )
         self.assertFalse(legacy.close_to_tray)
-        self.assertEqual(legacy.to_dict()["version"], 2)
+        self.assertEqual(legacy.to_dict()["version"], SETTINGS_VERSION)
         self.assertNotIn("display", legacy.to_dict())
         for invalid in (None, [], "settings", 42):
             self.assertEqual(AppSettings.from_dict(invalid), AppSettings())
@@ -89,7 +90,7 @@ class SettingsTests(unittest.TestCase):
             temporary = path.with_name(path.name + ".tmp")
             self.assertFalse(temporary.exists())
             raw = path.read_text(encoding="utf-8")
-            self.assertIn('"version": 2', raw)
+            self.assertIn(f'"version": {SETTINGS_VERSION}', raw)
             self.assertNotIn('"display"', raw)
             self.assertEqual(store.load(), settings)
 

@@ -8,6 +8,7 @@ local; a change only reaches the display when the user picks a Send action.
 from __future__ import annotations
 
 from datetime import datetime
+import os
 from pathlib import Path
 import time
 import tkinter as tk
@@ -19,8 +20,9 @@ from PIL import Image, ImageTk
 
 from . import __version__, lcd_image
 from .art import blend, rounded
+from .settings import RECENT_FILE_LIMIT, RECENT_RECIPE_LIMIT
 
-WIDTH, HEIGHT = 1040, 752
+WIDTH, HEIGHT = 1180, 832
 
 BG = "#070B12"
 CARD = "#0D1725"
@@ -40,6 +42,7 @@ SELECT_EDGE = "#A66738"
 # Keep the preview screen at the same aspect ratio as the physical display.
 SCREEN_X, SCREEN_Y, SCREEN_W, SCREEN_H = 88, 146, 384, 230
 KNOB_CX, KNOB_CY, KNOB_RADIUS = 515, 261, 43
+COMPARE_X, COMPARE_Y, COMPARE_W, COMPARE_H = 610, 164, 192, 115
 
 LCD_BG_TOP = "#091516"
 LCD_BG_BOTTOM = "#05090A"
@@ -54,6 +57,12 @@ LCD_CYAN = "#75E3FF"
 # preset; 160 is the most the keyboard's animation bank accepts.
 GIF_UPLOAD_CAPS = (48, 160)
 DEFAULT_GIF_UPLOAD_CAP = 48
+LCD_TABS = ("source", "gif", "adjust")
+BRIGHTNESS_STEP = 5
+GAMMA_STEP = 0.05
+ZOOM_STEP = 0.10
+PAN_STEP = 0.08
+FOCUS_STEP = 0.01
 
 
 class LcdDialog:
@@ -82,6 +91,16 @@ class LcdDialog:
         self._fit = "fit"
         self._rotation = 0
         self._fps: int | None = None
+        self._timing = "uniform"
+        self._trim_start = 0
+        self._trim_end: int | None = None
+        self._zoom = lcd_image.DEFAULT_ZOOM
+        self._focus_x = lcd_image.DEFAULT_FOCUS
+        self._focus_y = lcd_image.DEFAULT_FOCUS
+        self._brightness = lcd_image.DEFAULT_BRIGHTNESS
+        self._gamma = lcd_image.DEFAULT_GAMMA
+        self._tab = "source"
+        self._preview_paused = False
         self._gif_upload_cap = DEFAULT_GIF_UPLOAD_CAP
         self._message = ""
         self._message_error = False
@@ -93,6 +112,18 @@ class LcdDialog:
         self._anim_origin: float | None = None
         self._anim_origin_index = 0
         self._anim_photos: list[ImageTk.PhotoImage] = []
+        self._anim_compare_photos: list[ImageTk.PhotoImage] = []
+        self._compare_photo: ImageTk.PhotoImage | None = None
+        self._drag_kind: str | None = None
+        self._drag_start_x = 0
+        self._drag_start_y = 0
+        self._drag_start_focus = (self._focus_x, self._focus_y)
+        self._drag_targets: dict[str, tuple[float, float, float, float]] = {}
+        self._slider_specs: dict[str, tuple[float, float, float, float, float]] = {}
+        self._tab_boxes: dict[str, tuple[float, float, float, float]] = {}
+        self._edit_after_id: str | None = None
+        self._persist_after_id: str | None = None
+        self._settings_dirty = False
         self._home_after_id: str | None = None
         self._photo: ImageTk.PhotoImage | None = None
         snapshot = self.app.lcd_job_snapshot()
@@ -131,6 +162,11 @@ class LcdDialog:
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Button-1>", self._on_click)
         self.canvas.bind("<Motion>", self._on_motion)
+        self.canvas.bind("<B1-Motion>", self._on_drag)
+        self.canvas.bind("<ButtonRelease-1>", self._on_release)
+        self.window.bind("<space>", self._on_space)
+        self.window.bind("<Left>", lambda event: self._step_frame(-1))
+        self.window.bind("<Right>", lambda event: self._step_frame(1))
 
         self._center()
         self._redraw()
@@ -159,6 +195,34 @@ class LcdDialog:
     @property
     def gif_upload_cap(self) -> int:
         return self._gif_upload_cap
+
+    @property
+    def timing(self) -> str:
+        return self._timing
+
+    @property
+    def trim_range(self) -> tuple[int, int]:
+        return self._trim_start, self._trim_end
+
+    @property
+    def zoom(self) -> float:
+        return self._zoom
+
+    @property
+    def focus(self) -> tuple[float, float]:
+        return self._focus_x, self._focus_y
+
+    @property
+    def brightness(self) -> int:
+        return self._brightness
+
+    @property
+    def gamma(self) -> float:
+        return self._gamma
+
+    @property
+    def preview_paused(self) -> bool:
+        return self._preview_paused
 
     @property
     def preview_page(self) -> str:
@@ -201,34 +265,256 @@ class LcdDialog:
         text = str(exc).strip() or exc.__class__.__name__
         self._set_message(f"Couldn't load that {verb}: {text}", error=True)
 
+    # ----- source history / edit memory -----------------------------------
+
+    @staticmethod
+    def _recipe_key(path: str | Path) -> str:
+        return os.path.normcase(os.path.abspath(os.fspath(path)))
+
+    def _reset_recipe(self) -> None:
+        """Defaults for a newly opened file (not for a remembered file)."""
+        self._fit = "fit"
+        self._rotation = 0
+        self._fps = None
+        self._gif_upload_cap = DEFAULT_GIF_UPLOAD_CAP
+        self._timing = "uniform"
+        self._trim_start = 0
+        self._trim_end = None
+        self._zoom = lcd_image.DEFAULT_ZOOM
+        self._focus_x = lcd_image.DEFAULT_FOCUS
+        self._focus_y = lcd_image.DEFAULT_FOCUS
+        self._brightness = lcd_image.DEFAULT_BRIGHTNESS
+        self._gamma = lcd_image.DEFAULT_GAMMA
+        self._preview_paused = False
+
+    def _recipe(self) -> dict[str, Any]:
+        return {
+            "kind": self._source_kind,
+            "fit": self._fit,
+            "rotation": self._rotation,
+            "gif_upload_cap": self._gif_upload_cap,
+            "timing": self._timing,
+            "trim_start": self._trim_start,
+            "trim_end": self._trim_end,
+            "zoom": round(self._zoom, 3),
+            "focus_x": round(self._focus_x, 4),
+            "focus_y": round(self._focus_y, 4),
+            "brightness": self._brightness,
+            "gamma": round(self._gamma, 3),
+        }
+
+    def _apply_recipe(self, recipe: dict[str, Any]) -> None:
+        """Apply a previously saved recipe defensively (settings may be older)."""
+        self._reset_recipe()
+
+        def number(key: str, default: float, low: float, high: float) -> float:
+            try:
+                value = float(recipe.get(key, default))
+                return max(low, min(high, value))
+            except (TypeError, ValueError):
+                return default
+
+        fit = recipe.get("fit")
+        if fit in lcd_image.FIT_MODES:
+            self._fit = fit
+        rotation = recipe.get("rotation")
+        if rotation in lcd_image.ROTATIONS:
+            self._rotation = int(rotation)
+        cap = recipe.get("gif_upload_cap")
+        if cap in GIF_UPLOAD_CAPS:
+            self._gif_upload_cap = int(cap)
+        timing = recipe.get("timing")
+        if timing in lcd_image.GIF_TIMING_MODES:
+            self._timing = timing
+        start = recipe.get("trim_start")
+        end = recipe.get("trim_end")
+        if isinstance(start, int) and not isinstance(start, bool) and start >= 0:
+            self._trim_start = start
+        if isinstance(end, int) and not isinstance(end, bool) and end >= self._trim_start:
+            self._trim_end = end
+        self._zoom = number("zoom", lcd_image.DEFAULT_ZOOM, *lcd_image.ZOOM_RANGE)
+        self._focus_x = number("focus_x", lcd_image.DEFAULT_FOCUS, 0.0, 1.0)
+        self._focus_y = number("focus_y", lcd_image.DEFAULT_FOCUS, 0.0, 1.0)
+        self._brightness = int(round(number(
+            "brightness", lcd_image.DEFAULT_BRIGHTNESS, *lcd_image.BRIGHTNESS_RANGE
+        )))
+        self._gamma = number("gamma", lcd_image.DEFAULT_GAMMA, *lcd_image.GAMMA_RANGE)
+
+    def _stored_recipe(self, path: str | Path) -> dict[str, Any] | None:
+        settings = getattr(self.app, "settings", None)
+        recipes = getattr(settings, "lcd_recipes", None)
+        if not isinstance(recipes, dict):
+            return None
+        recipe = recipes.get(self._recipe_key(path))
+        return recipe if isinstance(recipe, dict) else None
+
+    def _remember_source(self, path: str | Path) -> None:
+        """Make this file recent and persist its current edit recipe."""
+        settings = getattr(self.app, "settings", None)
+        if settings is None or not hasattr(settings, "lcd_recipes"):
+            return
+        try:
+            key = self._recipe_key(path)
+            display_path = os.path.abspath(os.fspath(path))
+            old_recent = list(getattr(settings, "lcd_recent_files", []))
+            recent = [display_path] + [
+                item for item in old_recent
+                if isinstance(item, str) and self._recipe_key(item) != key
+            ]
+            recent = recent[:RECENT_FILE_LIMIT]
+            recipes = dict(getattr(settings, "lcd_recipes", {}))
+            recipes[key] = self._recipe()
+            allowed = {self._recipe_key(item) for item in recent}
+            # Normal recipes are keyed by path; retain at most one recipe per
+            # recent file and keep the persisted metadata small.
+            kept: dict[str, dict[str, Any]] = {}
+            for item in recent:
+                item_key = self._recipe_key(item)
+                if item_key in recipes and item_key in allowed and len(kept) < RECENT_RECIPE_LIMIT:
+                    kept[item_key] = recipes[item_key]
+            settings.lcd_recent_files = recent
+            settings.lcd_recipes = kept
+            self._settings_dirty = True
+            self._schedule_settings_persist()
+        except Exception:
+            # History is a convenience. It must never prevent opening or
+            # sending a picture when the settings location is read-only.
+            pass
+
+    def _schedule_settings_persist(self) -> None:
+        """Coalesce the many writes produced while dragging an edit slider."""
+        if self._persist_after_id is None and not self._closed:
+            self._persist_after_id = self.window.after(250, self._flush_settings)
+
+    def _flush_settings(self) -> None:
+        """Persist LCD history now; also used when the dialog closes."""
+        if self._persist_after_id is not None:
+            try:
+                self.window.after_cancel(self._persist_after_id)
+            except tk.TclError:
+                pass
+            self._persist_after_id = None
+        if not self._settings_dirty:
+            return
+        self._settings_dirty = False
+        persist = getattr(self.app, "_persist_settings", None)
+        if callable(persist):
+            try:
+                persist()
+            except Exception:
+                # Losing convenience history must never block the preview
+                # or an LCD upload.
+                pass
+
+    def _cancel_edit_reload(self) -> None:
+        if self._edit_after_id is not None:
+            try:
+                self.window.after_cancel(self._edit_after_id)
+            except tk.TclError:
+                pass
+            self._edit_after_id = None
+
+    def _schedule_edit_reload(self) -> None:
+        """Coalesce expensive image work while a slider is being dragged."""
+        self._cancel_edit_reload()
+        if not self._closed:
+            self._edit_after_id = self.window.after(55, self._apply_scheduled_edit)
+
+    def _apply_scheduled_edit(self) -> None:
+        self._edit_after_id = None
+        if not self._closed:
+            self._reload_source()
+
+    def _recent_files(self) -> list[str]:
+        settings = getattr(self.app, "settings", None)
+        recent = getattr(settings, "lcd_recent_files", None)
+        if not isinstance(recent, list):
+            return []
+        return [item for item in recent if isinstance(item, str)][:RECENT_FILE_LIMIT]
+
+    def _open_recent(self, index: int) -> bool:
+        recent = self._recent_files()
+        if not (0 <= index < len(recent)):
+            return False
+        path = recent[index]
+        if not os.path.isfile(path):
+            settings = self.app.settings
+            settings.lcd_recent_files = [item for item in recent if self._recipe_key(item) != self._recipe_key(path)]
+            allowed = {self._recipe_key(item) for item in settings.lcd_recent_files}
+            settings.lcd_recipes = {
+                key: value for key, value in settings.lcd_recipes.items() if key in allowed
+            }
+            persist = getattr(self.app, "_persist_settings", None)
+            if callable(persist):
+                persist()
+            self._set_message("That recent file is no longer available. Choose it again from disk.", error=True)
+            self._redraw()
+            return False
+        recipe = self._stored_recipe(path) or {}
+        kind = recipe.get("kind") or ("gif" if Path(path).suffix.lower() == ".gif" else "picture")
+        return self.load_animation(path) if kind == "gif" else self.load_picture(path)
+
     def load_picture(self, path: str | Path) -> bool:
         """Decode a local image and make it the next picture to send."""
+        self._cancel_edit_reload()
+        source = Path(path)
+        if self._source_kind != "picture" or self._recipe_key(self._source_path or "") != self._recipe_key(source):
+            stored = self._stored_recipe(source)
+            if stored is not None:
+                self._apply_recipe(stored)
+            else:
+                self._reset_recipe()
+            self._preview_paused = False
         try:
-            prepared = lcd_image.load_picture(path, fit=self._fit, rotation=self._rotation)
+            prepared = lcd_image.load_picture(
+                source, fit=self._fit, rotation=self._rotation, zoom=self._zoom,
+                focus_x=self._focus_x, focus_y=self._focus_y,
+                brightness=self._brightness, gamma=self._gamma,
+            )
         except Exception as exc:
             self._source_error("picture", exc)
             self._redraw()
             return False
         self._prepared = prepared
         self._picture = prepared
-        self._source_path = Path(path)
+        self._source_path = source
         self._source_kind = "picture"
         self._preview_page = "picture"
         self._fps = None
         self._frame_index = 0
+        self._preview_paused = False
         self._confirm_clear = False
+        self._reset_animation_cache(keep_timer=True)
         self._clear_notices()
+        self._remember_source(source)
         self._redraw()
         return True
 
     def load_animation(self, path: str | Path) -> bool:
         """Decode a local GIF and make it the next animation to send."""
+        self._cancel_edit_reload()
+        source = Path(path)
+        if self._source_kind != "gif" or self._recipe_key(self._source_path or "") != self._recipe_key(source):
+            stored = self._stored_recipe(source)
+            if stored is not None:
+                self._apply_recipe(stored)
+            else:
+                self._reset_recipe()
         try:
             prepared = lcd_image.load_animation(
-                path,
+                source,
                 fit=self._fit,
                 rotation=self._rotation,
+                fps=None if self._timing == "source" else self._fps,
                 max_frames=self._gif_upload_cap,
+                start_frame=self._trim_start,
+                end_frame=self._trim_end,
+                timing=self._timing,
+                zoom=self._zoom,
+                focus_x=self._focus_x,
+                focus_y=self._focus_y,
+                brightness=self._brightness,
+                gamma=self._gamma,
             )
         except Exception as exc:
             self._source_error("GIF", exc)
@@ -236,36 +522,54 @@ class LcdDialog:
             return False
         self._prepared = prepared
         self._animation = prepared
-        self._source_path = Path(path)
+        self._source_path = source
         self._source_kind = "gif"
         self._preview_page = "gif"
         self._fps = prepared.fps
+        self._trim_start = prepared.trim_start
+        self._trim_end = prepared.trim_end
+        self._preview_paused = False
         self._frame_index = 0
         self._reset_animation_cache()
         self._confirm_clear = False
         self._clear_notices()
+        self._remember_source(source)
         self._redraw()
         return True
 
     def _reload_source(self) -> bool:
+        self._cancel_edit_reload()
         if self._source_path is None or self._source_kind is None:
             return False
         old_prepared, old_fps = self._prepared, self._fps
+        snapshot = self._recipe()
         try:
             if self._source_kind == "picture":
                 prepared = lcd_image.load_picture(
-                    self._source_path, fit=self._fit, rotation=self._rotation
+                    self._source_path, fit=self._fit, rotation=self._rotation, zoom=self._zoom,
+                    focus_x=self._focus_x, focus_y=self._focus_y,
+                    brightness=self._brightness, gamma=self._gamma,
                 )
             else:
                 prepared = lcd_image.load_animation(
                     self._source_path,
                     fit=self._fit,
                     rotation=self._rotation,
-                    fps=self._fps,
+                    fps=None if self._timing == "source" else self._fps,
                     max_frames=self._gif_upload_cap,
+                    start_frame=self._trim_start,
+                    end_frame=self._trim_end,
+                    timing=self._timing,
+                    zoom=self._zoom,
+                    focus_x=self._focus_x,
+                    focus_y=self._focus_y,
+                    brightness=self._brightness,
+                    gamma=self._gamma,
                 )
         except Exception as exc:
             self._prepared, self._fps = old_prepared, old_fps
+            self._apply_recipe(snapshot)
+            self._fps = old_fps
             if self._source_kind == "picture":
                 self._picture = None
             else:
@@ -283,6 +587,8 @@ class LcdDialog:
         self._preview_page = self._source_kind
         if self._source_kind == "gif":
             self._fps = prepared.fps
+            self._trim_start = prepared.trim_start
+            self._trim_end = prepared.trim_end
             if self._frame_index >= len(prepared.frames):
                 self._frame_index = 0
             self._reset_animation_cache()
@@ -291,6 +597,7 @@ class LcdDialog:
             # Keep the timing state consistent with whichever object is live.
             self._reset_animation_cache(keep_timer=True)
         self._clear_notices()
+        self._remember_source(self._source_path)
         self._redraw()
         return True
 
@@ -440,9 +747,166 @@ class LcdDialog:
                 self._redraw()
         elif action in ("fps_down", "fps_up"):
             self._confirm_clear = False
-            if self._source_kind == "gif" and self._fps is not None:
+            if (self._source_kind == "gif" and self._timing == "uniform"
+                    and self._fps is not None):
                 self._fps = max(1, min(60, self._fps + (1 if action == "fps_up" else -1)))
                 self._reload_source()
+        elif action.startswith("tab:"):
+            tab = action.split(":", 1)[1]
+            if tab in LCD_TABS:
+                self._tab = tab
+                self._confirm_clear = False
+                self._redraw()
+        elif action.startswith("recent:"):
+            try:
+                index = int(action.split(":", 1)[1])
+            except ValueError:
+                return
+            self._confirm_clear = False
+            self._open_recent(index)
+        elif action == "toggle_play":
+            if self._source_kind == "gif" and self._animation is not None:
+                self._preview_paused = not self._preview_paused
+                if self._preview_paused:
+                    if self._anim_after_id is not None:
+                        try:
+                            self.window.after_cancel(self._anim_after_id)
+                        except tk.TclError:
+                            pass
+                        self._anim_after_id = None
+                    self._anim_origin = None
+                self._redraw()
+        elif action in ("frame_prev", "frame_next"):
+            self._step_frame(-1 if action == "frame_prev" else 1)
+        elif action == "trim_start_minus":
+            self._set_trim(start_delta=-1)
+        elif action == "trim_start_plus":
+            self._set_trim(start_delta=1)
+        elif action == "trim_end_minus":
+            self._set_trim(end_delta=-1)
+        elif action == "trim_end_plus":
+            self._set_trim(end_delta=1)
+        elif action in ("timing:uniform", "timing:source"):
+            self._set_timing(action.split(":", 1)[1])
+        elif action == "reset_color":
+            if self._source_kind in ("picture", "gif") and self._prepared is not None:
+                self._brightness = lcd_image.DEFAULT_BRIGHTNESS
+                self._gamma = lcd_image.DEFAULT_GAMMA
+                self._reload_source()
+        elif action == "reset_framing":
+            if self._source_kind in ("picture", "gif") and self._prepared is not None:
+                self._zoom = lcd_image.DEFAULT_ZOOM
+                self._focus_x = lcd_image.DEFAULT_FOCUS
+                self._focus_y = lcd_image.DEFAULT_FOCUS
+                self._reload_source()
+
+    def _step_frame(self, direction: int) -> None:
+        if self._source_kind != "gif" or self._animation is None or self.app.lcd_busy:
+            return
+        frames = self._animation.frames
+        if not frames:
+            return
+        self._preview_paused = True
+        if self._anim_after_id is not None:
+            try:
+                self.window.after_cancel(self._anim_after_id)
+            except tk.TclError:
+                pass
+            self._anim_after_id = None
+        self._anim_origin = None
+        self._frame_index = (self._frame_index + direction) % len(frames)
+        self._redraw()
+
+    def _on_space(self, _event: tk.Event) -> str:
+        if self._source_kind == "gif" and self._animation is not None:
+            self._activate("toggle_play")
+        return "break"
+
+    def _set_timing(self, timing: str) -> None:
+        if timing not in lcd_image.GIF_TIMING_MODES or timing == self._timing:
+            return
+        if self._source_kind != "gif" or self._animation is None or self.app.lcd_busy:
+            return
+        self._timing = timing
+        # Returning to uniform should start from the natural rate for this
+        # trimmed range instead of reusing a rate derived for original delays.
+        if timing == "uniform":
+            self._fps = None
+        self._preview_paused = False
+        self._reload_source()
+
+    def _set_trim(self, *, start_delta: int = 0, end_delta: int = 0) -> None:
+        if self._source_kind != "gif" or self._animation is None or self.app.lcd_busy:
+            return
+        total = self._animation.source_frames
+        start = self._trim_start
+        end = total - 1 if self._trim_end is None else self._trim_end
+        if start_delta:
+            start = max(0, min(end, start + start_delta))
+        if end_delta:
+            end = min(total - 1, max(start, end + end_delta))
+        if start == self._trim_start and end == self._trim_end:
+            return
+        self._trim_start, self._trim_end = start, end
+        self._frame_index = 0
+        self._redraw()
+        self._schedule_edit_reload()
+
+    def _set_slider_from_x(self, name: str, x: float) -> None:
+        spec = self._slider_specs.get(name)
+        if spec is None:
+            return
+        x1, x2, low, high, step = spec
+        if not self._can_edit_value(name):
+            return
+        ratio = max(0.0, min(1.0, (x - x1) / max(1.0, x2 - x1)))
+        raw = low + ratio * (high - low)
+        value = low + round((raw - low) / step) * step
+        value = max(low, min(high, value))
+        if name in ("trim_start", "trim_end"):
+            if (self._source_kind != "gif" or self._animation is None
+                    or self.app.lcd_busy):
+                return
+            total = self._animation.source_frames
+            end = total - 1 if self._trim_end is None else self._trim_end
+            wanted = int(round(value))
+            if name == "trim_start":
+                start = max(0, min(end, wanted))
+                if start == self._trim_start:
+                    return
+                self._trim_start = start
+            else:
+                changed_end = max(self._trim_start, min(total - 1, wanted))
+                if changed_end == end:
+                    return
+                self._trim_end = changed_end
+            self._frame_index = 0
+            self._redraw()
+            self._schedule_edit_reload()
+            return
+        if name == "brightness":
+            new_value: float | int = int(round(value))
+        elif name == "focus_x" or name == "focus_y":
+            new_value = round(float(value), 4)
+        else:
+            new_value = round(float(value), 3)
+        current = getattr(self, "_" + name)
+        if abs(float(current) - float(new_value)) < 1e-9:
+            return
+        # Pan and zoom are crop controls. Starting to adjust either while in
+        # Fit/Stretch makes the framing mode explicit so the change is visible.
+        if name in ("zoom", "focus_x", "focus_y") and self._fit != "crop":
+            self._fit = "crop"
+        setattr(self, "_" + name, new_value)
+        self._redraw()
+        self._schedule_edit_reload()
+
+    def _can_edit_value(self, name: str) -> bool:
+        if self.app.lcd_busy or self._prepared is None or self._source_kind not in ("picture", "gif"):
+            return False
+        if name in ("trim_start", "trim_end") and self._source_kind != "gif":
+            return False
+        return True
 
     # ----- app events ------------------------------------------------------
 
@@ -503,10 +967,26 @@ class LcdDialog:
         self.canvas.configure(cursor="hand2" if hit else "")
 
     def _on_click(self, event: tk.Event) -> None:
-        for action, box in self.hit_boxes.items():
+        for action, box in list(self.hit_boxes.items()):
             if self._inside(event.x, event.y, box):
+                if action.startswith("slider:"):
+                    self._drag_kind = action
+                    self._drag_start_x = event.x
+                    self._drag_start_y = event.y
+                    self._drag_start_focus = (self._focus_x, self._focus_y)
+                    self._set_slider_from_x(action.split(":", 1)[1], event.x)
+                    return
                 self._activate(action)
                 return
+
+    def _on_drag(self, event: tk.Event) -> None:
+        if self._drag_kind is not None and self._drag_kind.startswith("slider:"):
+            self._set_slider_from_x(self._drag_kind.split(":", 1)[1], event.x)
+
+    def _on_release(self, _event: tk.Event) -> None:
+        if self._drag_kind and self._edit_after_id is not None:
+            self._apply_scheduled_edit()
+        self._drag_kind = None
 
     def _small_button(
         self,
@@ -747,60 +1227,311 @@ class LcdDialog:
             return "Connect the keyboard over USB-C to send changes to its LCD.", ACCENT
         return "Ready. Choose a picture or GIF, then send it to the keyboard.", MUTED
 
+    # ----- v2 layout --------------------------------------------------------
+
+    def _draw_slider(
+        self,
+        c: tk.Canvas,
+        name: str,
+        x1: float,
+        x2: float,
+        y: float,
+        value: float,
+        low: float,
+        high: float,
+        step: float,
+        *,
+        enabled: bool,
+    ) -> None:
+        frac = max(0.0, min(1.0, (float(value) - low) / max(1e-9, high - low)))
+        knx = x1 + (x2 - x1) * frac
+        track = "#16263A" if enabled else "#101B29"
+        rounded(c, x1, y - 3, x2, y + 3, 3, fill=track, outline="", width=0)
+        if enabled and frac > 0:
+            rounded(c, x1, y - 3, max(x1 + 5, knx), y + 3, 3, fill="#B86A37",
+                    outline="", width=0)
+        knob_fill = "#FBE9D7" if enabled else "#41536A"
+        knob_edge = ACCENT if enabled else "#28394C"
+        c.create_oval(knx - 6.5, y - 6.5, knx + 6.5, y + 6.5, fill=knob_fill,
+                      outline=knob_edge, width=1.5)
+        self._slider_specs[name] = (x1, x2, low, high, step)
+        self._box(f"slider:{name}", (x1 - 7, y - 13, x2 + 7, y + 13), enabled)
+
+    def _draw_compare_preview(self, c: tk.Canvas, busy: bool) -> None:
+        """Unadjusted source (same crop/look) next to the final LCD preview."""
+        cx = COMPARE_X + COMPARE_W / 2
+        if self._prepared is None:
+            rounded(c, COMPARE_X - 2, COMPARE_Y - 2, COMPARE_X + COMPARE_W + 2,
+                    COMPARE_Y + COMPARE_H + 2, 11, fill="#0A1421", outline="#22364C", width=1)
+            c.create_text(cx, COMPARE_Y + 47, text="SOURCE", fill=DIM, font=self.font_overline)
+            c.create_text(cx, COMPARE_Y + 67, text="Before adjustments", fill=DIM,
+                          font=self.font_small)
+            return
+        try:
+            if self._source_kind == "gif" and self._animation is not None:
+                self._animation_photos()
+                self._compare_photo = self._anim_compare_photos[
+                    self._frame_index % len(self._anim_compare_photos)
+                ]
+                src_index = self._animation.frame_indices[self._frame_index % len(self._animation.frame_indices)]
+                detail = f"Source frame {src_index + 1} of {self._animation.source_frames}"
+            else:
+                frame = self._picture.compare_image if self._picture is not None else self._prepared.compare_image
+                resized = frame.convert("RGB").resize((COMPARE_W, COMPARE_H), Image.Resampling.NEAREST)
+                self._compare_photo = ImageTk.PhotoImage(resized, master=self.window)
+                w, h = self._prepared.source_size
+                detail = f"Original framing · {w} × {h} px"
+            c.create_image(COMPARE_X, COMPARE_Y, anchor="nw", image=self._compare_photo,
+                           tags=("lcd_compare_photo",))
+            rounded(c, COMPARE_X - 2, COMPARE_Y - 2, COMPARE_X + COMPARE_W + 2,
+                    COMPARE_Y + COMPARE_H + 2, 11, fill="", outline="#334B63", width=1)
+            c.create_text(cx, 298, text="SOURCE · BEFORE ADJUSTMENTS", fill=MUTED,
+                          font=self.font_overline)
+            c.create_text(cx, 315, text=detail, fill=DIM, font=self.font_small,
+                          tags=("lcd_compare_detail",))
+            if self._source_kind == "gif" and self._animation is not None:
+                n = len(self._animation.frames)
+                c.create_text(cx, 337, text=f"Frame {self._frame_index + 1} / {n}",
+                              fill=ACCENT_TEXT, font=self.font_small, tags=("lcd_frame_counter",))
+                self._small_button(c, (594, 349, 654, 383), "Prev", "frame_prev",
+                                   enabled=not busy, font=self.font_small)
+                self._small_button(c, (662, 349, 734, 383),
+                                   "Play" if self._preview_paused else "Pause",
+                                   "toggle_play", enabled=not busy, font=self.font_small)
+                self._small_button(c, (742, 349, 802, 383), "Next", "frame_next",
+                                   enabled=not busy, font=self.font_small)
+                c.create_text(cx, 402, text="← → step frames · Space to play/pause",
+                              fill=DIM, font=self.font_small)
+            else:
+                c.create_text(cx, 343, text="Only the LCD copy is adjusted.", fill=DIM,
+                              font=self.font_small)
+                c.create_text(cx, 361, text="Your source file stays untouched.", fill=DIM,
+                              font=self.font_small)
+        except Exception:
+            self._compare_photo = None
+            c.create_text(cx, COMPARE_Y + 50, text="Source preview unavailable", fill=DIM,
+                          font=self.font_small)
+
+    def _draw_source_tab(self, c: tk.Canvas, busy: bool, has_source: bool, has_gif: bool) -> None:
+        c.create_text(42, 544, anchor="w", text="FIT", fill=DIM, font=self.font_overline)
+        for index, (key, label) in enumerate((("fit", "Fit"), ("crop", "Fill"), ("stretch", "Stretch"))):
+            bx1 = 42 + index * 80
+            self._small_button(c, (bx1, 560, bx1 + 74, 600), label, f"fit:{key}",
+                               enabled=bool(has_source and not busy), active=self._fit == key)
+
+        c.create_text(302, 544, anchor="w", text="ROTATION", fill=DIM, font=self.font_overline)
+        for index, degrees in enumerate((0, 90, 180, 270)):
+            bx1 = 302 + index * 59
+            self._small_button(c, (bx1, 560, bx1 + 53, 600), f"{degrees}°", f"rotation:{degrees}",
+                               enabled=bool(has_source and not busy), active=self._rotation == degrees)
+
+        c.create_text(556, 544, anchor="w", text="GIF PLAYBACK FPS", fill=DIM, font=self.font_overline)
+        has_fps = bool(has_gif and self._timing == "uniform" and not busy)
+        self._small_button(c, (556, 560, 597, 600), "−", "fps_down", enabled=has_fps,
+                           font=self.font_label)
+        c.create_text(620, 580, text=str(self._fps) if has_gif and self._fps is not None else "—",
+                      fill=TEXT if has_gif else DIM, font=self.font_label)
+        self._small_button(c, (644, 560, 685, 600), "+", "fps_up", enabled=has_fps,
+                           font=self.font_label)
+
+        c.create_text(714, 544, anchor="w", fill=DIM, font=self.font_overline,
+                      text="GIF UPLOAD SIZE  ·  FEWER = FASTER")
+        for index, cap in enumerate(GIF_UPLOAD_CAPS):
+            bx1 = 714 + index * 143
+            label = f"Fast · {cap} frames" if cap == GIF_UPLOAD_CAPS[0] else f"Full · {cap} frames"
+            self._small_button(c, (bx1, 560, bx1 + 135, 600), label, f"gif_cap:{cap}",
+                               enabled=has_gif and not busy, active=self._gif_upload_cap == cap,
+                               font=self.font_small)
+
+        if has_source and self._source_kind == "gif" and self._animation is not None:
+            hint = (f"{self._animation.source_frames} source frames · "
+                    f"{len(self._animation.frames)} upload frames. Trim and timing live on the GIF timing tab.")
+        elif has_source:
+            hint = "Use Adjust image for brightness, gamma, zoom and pan. Your original file is never edited."
+        else:
+            hint = "Choose a PNG, JPEG or GIF. Preview and edits are local until you press Send."
+        c.create_text(42, 622, anchor="w", text=self._shorten(hint, 130), fill=MUTED, font=self.font_small)
+
+        c.create_line(42, 640, 1138, 640, fill="#1B2C42")
+        c.create_text(42, 656, anchor="w", text="RECENT FILES  ·  REOPEN WITH YOUR SAVED LOOK",
+                      fill=DIM, font=self.font_overline)
+        recent = self._recent_files()
+        if not recent:
+            c.create_text(42, 681, anchor="w", fill=DIM, font=self.font_small,
+                          text="No recent files yet. Files you open will appear here with their framing and color settings.")
+        else:
+            active_key = self._recipe_key(self._source_path) if self._source_path is not None else ""
+            for index, item in enumerate(recent[:RECENT_FILE_LIMIT]):
+                bx1 = 42 + index * 184
+                active = self._recipe_key(item) == active_key
+                label = ("● " if active else "") + self._shorten(Path(item).name, 21)
+                self._small_button(c, (bx1, 674, bx1 + 176, 712), label, f"recent:{index}",
+                                   enabled=not busy, active=active, font=self.font_small)
+            c.create_text(42, 722, anchor="w", fill=DIM, font=self.font_small,
+                          text="Reopening a file restores its crop, color settings and GIF timing. Save to keyboard still sends only when you choose it.")
+
+    def _draw_gif_timing_tab(self, c: tk.Canvas, busy: bool, has_gif: bool) -> None:
+        enabled = bool(has_gif and not busy and self._animation is not None)
+        c.create_text(42, 544, anchor="w", text="TRIM  ·  INCLUSIVE SOURCE FRAMES", fill=ACCENT,
+                      font=self.font_overline)
+        if enabled and self._animation is not None:
+            total = self._animation.source_frames
+            start = self._trim_start
+            end = self._animation.trim_end
+            end = total - 1 if self._trim_end is None else end
+            for name, label, y, value, minus_action, plus_action in (
+                ("trim_start", "FIRST FRAME", 586, start, "trim_start_minus", "trim_start_plus"),
+                ("trim_end", "LAST FRAME", 632, end, "trim_end_minus", "trim_end_plus"),
+            ):
+                c.create_text(42, y, anchor="w", text=label, fill=TEXT, font=self.font_label)
+                self._small_button(c, (160, y - 15, 196, y + 15), "−", minus_action,
+                                   enabled=enabled, font=self.font_label)
+                self._small_button(c, (202, y - 15, 238, y + 15), "+", plus_action,
+                                   enabled=enabled, font=self.font_label)
+                self._draw_slider(c, name, 268, 790, y, value, 0, total - 1, 1, enabled=enabled)
+                c.create_text(812, y, anchor="w", text=f"{value + 1:02d} / {total:02d}",
+                              fill=TEXT, font=self.font_label)
+            trim_note = (f"Previewing source frames {start + 1}–{end + 1} of {total}. "
+                         "Drag the handles or use − / + to trim the loop.")
+        else:
+            for y, label in ((586, "FIRST FRAME"), (632, "LAST FRAME")):
+                c.create_text(42, y, anchor="w", text=label, fill=DIM, font=self.font_label)
+                self._small_button(c, (160, y - 15, 196, y + 15), "−", "trim_start_minus",
+                                   enabled=False, font=self.font_label)
+                self._small_button(c, (202, y - 15, 238, y + 15), "+", "trim_start_plus",
+                                   enabled=False, font=self.font_label)
+                c.create_line(268, y, 790, y, fill="#1C2D42", width=4)
+                c.create_text(812, y, anchor="w", text="— / —", fill=DIM, font=self.font_label)
+            trim_note = "Load a GIF to choose its frame range and timing."
+        c.create_text(42, 657, anchor="w", text=trim_note, fill=DIM, font=self.font_small)
+
+        c.create_text(42, 691, anchor="w", text="TIMING", fill=TEXT, font=self.font_label)
+        self._small_button(c, (134, 672, 448, 710),
+                           "Uniform · steady FPS", "timing:uniform",
+                           enabled=enabled, active=self._timing == "uniform", font=self.font_small)
+        self._small_button(c, (456, 672, 790, 710),
+                           "Original timing · auto FPS", "timing:source",
+                           enabled=enabled, active=self._timing == "source", font=self.font_small)
+        timing_note = ("Uniform uses one editable FPS. Original timing repeats frames to approximate "
+                       "the trimmed GIF's own delays at one LCD-safe FPS.")
+        c.create_text(42, 724, anchor="w", text=self._shorten(timing_note, 144), fill=DIM,
+                      font=self.font_small)
+
+    def _draw_adjust_tab(self, c: tk.Canvas, busy: bool, has_source: bool) -> None:
+        enabled = bool(has_source and not busy)
+        c.create_text(42, 546, anchor="w", text="COLOR ADJUSTMENTS", fill=ACCENT,
+                      font=self.font_overline)
+        brightness_text = f"{self._brightness:+d}%" if self._brightness else "0%"
+        c.create_text(42, 579, anchor="w", text="BRIGHTNESS", fill=TEXT, font=self.font_label)
+        c.create_text(540, 579, anchor="e", text=brightness_text, fill=ACCENT_TEXT if enabled else DIM,
+                      font=self.font_label)
+        self._draw_slider(c, "brightness", 42, 540, 601, self._brightness,
+                          *lcd_image.BRIGHTNESS_RANGE, 5, enabled=enabled)
+        c.create_text(42, 632, anchor="w", text="GAMMA", fill=TEXT, font=self.font_label)
+        c.create_text(540, 632, anchor="e", text=f"{self._gamma:.2f}×",
+                      fill=ACCENT_TEXT if enabled else DIM, font=self.font_label)
+        self._draw_slider(c, "gamma", 42, 540, 654, self._gamma,
+                          *lcd_image.GAMMA_RANGE, 0.05, enabled=enabled)
+        self._small_button(c, (42, 678, 206, 716), "Reset color", "reset_color",
+                           enabled=enabled, font=self.font_small)
+        c.create_text(224, 697, anchor="w", text="Brightness lifts the whole image; gamma shapes midtones.",
+                      fill=DIM, font=self.font_small)
+
+        c.create_text(620, 546, anchor="w", text="PAN & ZOOM  ·  FILL MODE", fill=ACCENT,
+                      font=self.font_overline)
+        self._small_button(c, (1006, 532, 1138, 560), "Reset framing", "reset_framing",
+                           enabled=enabled, font=self.font_small)
+        c.create_text(620, 579, anchor="w", text="ZOOM", fill=TEXT, font=self.font_label)
+        c.create_text(1138, 579, anchor="e", text=f"{self._zoom:.2f}×",
+                      fill=ACCENT_TEXT if enabled else DIM, font=self.font_label)
+        self._draw_slider(c, "zoom", 620, 1138, 601, self._zoom,
+                          *lcd_image.ZOOM_RANGE, 0.05, enabled=enabled)
+        c.create_text(620, 632, anchor="w", text="PAN HORIZONTAL", fill=TEXT, font=self.font_label)
+        c.create_text(1138, 632, anchor="e", text=f"{self._focus_x * 100:.0f}%",
+                      fill=ACCENT_TEXT if enabled else DIM, font=self.font_label)
+        self._draw_slider(c, "focus_x", 620, 1138, 654, self._focus_x, 0, 1, 0.01, enabled=enabled)
+        c.create_text(620, 682, anchor="w", text="PAN VERTICAL", fill=TEXT, font=self.font_label)
+        c.create_text(1138, 682, anchor="e", text=f"{self._focus_y * 100:.0f}%",
+                      fill=ACCENT_TEXT if enabled else DIM, font=self.font_label)
+        self._draw_slider(c, "focus_y", 620, 1138, 704, self._focus_y, 0, 1, 0.01, enabled=enabled)
+        c.create_text(42, 724, anchor="w", fill=DIM, font=self.font_small,
+                      text="Color settings change only the LCD copy. Moving Zoom or Pan switches Fit to Fill; Reset framing returns to 1.0× centered.")
+
     def _redraw(self) -> None:
         if self._closed:
             return
         c = self.canvas
         c.delete("all")
         self.hit_boxes.clear()
+        self._slider_specs.clear()
+        self._compare_photo = None
+        self._photo = None
         snapshot = self.app.lcd_job_snapshot()
         busy = bool(self.app.lcd_busy or snapshot.get("state") == "busy")
         can_control = bool(self.app._is_connected() and not busy)
         page = self._preview_page
         has_source = self._prepared is not None
+        has_gif = bool(self._source_kind == "gif" and self._animation is not None)
 
         # Header.
         rounded(c, 29, 25, 34, 52, 2.5, fill=ACCENT)
         c.create_text(47, 19, anchor="nw", text="Customize LCD", fill=TEXT, font=self.font_title)
         c.create_text(48, 53, anchor="nw", fill=MUTED, font=self.font_body,
-                      text="Change the screen on your keyboard. Your saved lighting and keycaps stay untouched.")
-        rounded(c, 782, 27, 1016, 56, 14, fill="#101C2B", outline="#263A52", width=1)
-        c.create_text(899, 42, text="KEYBOARD LCD  ·  160 × 96 px", fill=ACCENT,
+                      text="Prepare pictures and GIFs for your keyboard's screen. Your lighting stays untouched.")
+        rounded(c, 902, 27, 1156, 56, 14, fill="#101C2B", outline="#263A52", width=1)
+        c.create_text(1029, 42, text="KEYBOARD LCD  ·  160 × 96 px", fill=ACCENT,
                       font=self.font_overline)
 
-        # Preview card.
-        rounded(c, 24, 88, 560, 406, 16, fill=CARD, outline=CARD_EDGE, width=1)
+        # Preview card with the actual RGB565 output and an unadjusted source.
+        rounded(c, 24, 88, 848, 434, 16, fill=CARD, outline=CARD_EDGE, width=1)
         c.create_text(42, 106, anchor="w", text="LCD PREVIEW", fill=MUTED, font=self.font_overline)
         if page == "home":
             badge = "HOME  ·  ILLUSTRATION"
-        elif page == "gif" and self._animation is not None:
-            badge = f"GIF  ·  {len(self._animation.frames)} FRAMES"
+        elif page == "gif" and has_gif:
+            mode = "ORIGINAL TIMING" if self._timing == "source" else "UNIFORM TIMING"
+            badge = f"GIF  ·  {mode}  ·  {self._fps} FPS"
         elif page == "picture" and self._picture is not None:
             badge = "PICTURE  ·  LOCAL PREVIEW"
         elif page == "gif":
             badge = "GIF  ·  NO FILE YET"
         else:
             badge = "PICTURE  ·  NO FILE YET"
-        c.create_text(542, 106, anchor="e", text=badge, fill=ACCENT, font=self.font_overline)
+        c.create_text(828, 106, anchor="e", text=badge, fill=ACCENT, font=self.font_overline)
         self._draw_preview(c)
+        self._draw_compare_preview(c, busy)
 
-        # LCD screens card.
-        rounded(c, 576, 88, 1016, 234, 16, fill=CARD, outline=CARD_EDGE, width=1)
-        c.create_text(596, 106, anchor="w", text="LCD SCREENS", fill=MUTED, font=self.font_overline)
-        c.create_text(996, 106, anchor="e", fill=DIM, font=self.font_small,
-                      text="Show a screen on the keyboard")
+        # LCD screens.
+        rounded(c, 864, 88, 1156, 178, 16, fill=CARD, outline=CARD_EDGE, width=1)
+        c.create_text(882, 104, anchor="w", text="LCD SCREENS", fill=MUTED, font=self.font_overline)
         page_specs = (("home", "Home"), ("picture", "Picture"), ("gif", "GIF"))
         for index, (key, label) in enumerate(page_specs):
-            bx1 = 594 + index * 136
-            box = (bx1, 140, bx1 + 126, 188)
-            self._small_button(c, box, f"{label}  ✓" if page == key else label, f"page:{key}",
-                               enabled=can_control,
-                               active=page == key, font=self.font_label)
+            bx1 = 880 + index * 89
+            box = (bx1, 124, bx1 + 82, 162)
+            self._small_button(c, box, f"{label} ✓" if page == key else label, f"page:{key}",
+                               enabled=can_control, active=page == key, font=self.font_small)
 
-        # Quick actions card.
-        rounded(c, 576, 248, 1016, 406, 16, fill=CARD, outline=CARD_EDGE, width=1)
-        c.create_text(596, 265, anchor="w", text="QUICK ACTIONS", fill=MUTED, font=self.font_overline)
-        self._small_button(c, (594, 286, 998, 330), "Sync clock to this PC", "sync_clock",
+        # Live GIF status card (read-only; the editable speed is below).
+        rounded(c, 864, 188, 1156, 300, 16, fill=CARD, outline=CARD_EDGE, width=1)
+        c.create_text(882, 204, anchor="w", text="GIF SPEED", fill=MUTED, font=self.font_overline)
+        if has_gif and self._fps is not None:
+            c.create_text(882, 226, anchor="w", text=f"{self._fps} FPS", fill=TEXT, font=self.font_title)
+            c.create_text(1138, 234, anchor="e", text=f"{len(self._animation.frames)} frames",
+                          fill=ACCENT_TEXT, font=self.font_small)
+            timing_label = ("Original delays · approximate" if self._timing == "source"
+                            else "Uniform speed · editable")
+            c.create_text(882, 262, anchor="w", text=timing_label, fill=MUTED, font=self.font_small)
+            playback = self._animation.playback_duration_ms / 1000.0
+            c.create_text(882, 280, anchor="w", text=f"Plays for about {playback:.1f} s on the LCD",
+                          fill=DIM, font=self.font_small)
+        else:
+            c.create_text(882, 228, anchor="w", text="— FPS", fill=DIM, font=self.font_title)
+            c.create_text(882, 267, anchor="w", text="Load a GIF to see its LCD playback speed.",
+                          fill=DIM, font=self.font_small)
+
+        # Device quick actions.
+        rounded(c, 864, 310, 1156, 434, 16, fill=CARD, outline=CARD_EDGE, width=1)
+        c.create_text(882, 326, anchor="w", text="KEYBOARD ACTIONS", fill=MUTED, font=self.font_overline)
+        self._small_button(c, (882, 344, 1138, 379), "Sync clock to this PC", "sync_clock",
                            enabled=can_control, font=self.font_label)
         if page in ("picture", "gif"):
             is_gif = page == "gif"
@@ -808,132 +1539,103 @@ class LcdDialog:
                 "Clear stored GIF" if is_gif else "Clear stored picture"
             )
             self._small_button(
-                c, (594, 342, 998, 386), clear_label,
+                c, (882, 386, 1138, 421), clear_label,
                 "clear_gif" if is_gif else "clear_picture",
                 enabled=can_control, font=self.font_label, danger=True,
             )
 
-        # Source and adjustment card.
-        rounded(c, 24, 420, 1016, 690, 16, fill=CARD, outline=CARD_EDGE, width=1)
-        c.create_text(42, 436, anchor="w", text="YOUR PICTURE OR GIF", fill=ACCENT,
+        # Source, timing and adjustment workspace.
+        rounded(c, 24, 446, 1156, 766, 16, fill=CARD, outline=CARD_EDGE, width=1)
+        c.create_text(42, 463, anchor="w", text="SOURCE  ·  YOUR PICTURE OR GIF", fill=ACCENT,
                       font=self.font_overline)
-        self._small_button(c, (42, 454, 246, 496), "Choose picture…", "choose_picture",
+        self._small_button(c, (42, 478, 248, 518), "Choose picture…", "choose_picture",
                            enabled=not busy, active=self._source_kind == "picture",
                            font=self.font_label)
-        self._small_button(c, (256, 454, 436, 496), "Choose GIF…", "choose_gif",
+        self._small_button(c, (256, 478, 436, 518), "Choose GIF…", "choose_gif",
                            enabled=not busy, active=self._source_kind == "gif",
                            font=self.font_label)
-        if self._prepared is None:
+        if not has_source or self._prepared is None:
             title_text = "No file chosen yet"
-            detail_text = "Your file is prepared on this PC first. Nothing is sent until you press Send."
+            detail_text = "Prepared on this PC only · nothing is sent until Send."
         else:
-            title_text = self._shorten(str(self._prepared.title), 46)
+            title_text = self._shorten(str(self._prepared.title), 32)
             source_w, source_h = self._prepared.source_size
             if self._source_kind == "picture":
-                detail_text = f"{source_w} × {source_h} source  →  160 × 96 on the LCD  ·  ready to send"
+                detail_text = f"{source_w}×{source_h} source → 160×96 LCD"
             else:
-                detail_text = (
-                    f"{source_w} × {source_h} source  ·  {len(self._prepared.frames)} frames  ·  "
-                    f"{self._prepared.duration_ms / 1000:.1f} s  ·  ready to send"
-                )
-        c.create_text(452, 468, anchor="w", text=title_text, fill=TEXT, font=self.font_label)
-        c.create_text(452, 486, anchor="w", text=self._shorten(detail_text, 74), fill=MUTED,
+                detail_text = (f"{source_w}×{source_h} · {self._animation.source_frames} source frames · "
+                               f"{len(self._animation.frames)} in this preview")
+        c.create_text(448, 488, anchor="w", text=title_text, fill=TEXT, font=self.font_label)
+        c.create_text(448, 507, anchor="w", text=self._shorten(detail_text, 50), fill=MUTED,
                       font=self.font_small)
+        for index, (tab, label) in enumerate((("source", "Source"), ("gif", "GIF timing"),
+                                              ("adjust", "Adjust image"))):
+            bx1 = 724 + index * 140
+            self._small_button(c, (bx1, 478, bx1 + 132, 518), label, f"tab:{tab}",
+                               enabled=True, active=self._tab == tab, font=self.font_label)
+        c.create_line(42, 530, 1138, 530, fill="#1D3048")
 
-        c.create_text(42, 520, anchor="w", text="FIT", fill=DIM, font=self.font_overline)
-        for index, (key, label) in enumerate((("fit", "Fit"), ("crop", "Fill"), ("stretch", "Stretch"))):
-            bx1 = 42 + index * 80
-            self._small_button(c, (bx1, 534, bx1 + 74, 576), label, f"fit:{key}",
-                               enabled=bool(has_source and not busy), active=self._fit == key)
+        if self._tab == "source":
+            self._draw_source_tab(c, busy, has_source, has_gif)
+        elif self._tab == "gif":
+            self._draw_gif_timing_tab(c, busy, has_gif)
+        else:
+            self._draw_adjust_tab(c, busy, has_source)
 
-        c.create_text(302, 520, anchor="w", text="ROTATION", fill=DIM, font=self.font_overline)
-        for index, degrees in enumerate((0, 90, 180, 270)):
-            bx1 = 302 + index * 60
-            self._small_button(c, (bx1, 534, bx1 + 54, 576), f"{degrees}°", f"rotation:{degrees}",
-                               enabled=bool(has_source and not busy),
-                               active=self._rotation == degrees)
-
-        c.create_text(562, 520, anchor="w", text="GIF PLAYBACK FPS", fill=DIM,
-                      font=self.font_overline)
-        has_gif = bool(self._source_kind == "gif" and not busy)
-        self._small_button(c, (562, 534, 602, 576), "−", "fps_down", enabled=has_gif,
-                           font=self.font_label)
-        c.create_text(626, 555, text=str(self._fps) if has_gif and self._fps is not None else "—",
-                      fill=TEXT if has_gif else DIM, font=self.font_label)
-        self._small_button(c, (648, 534, 688, 576), "+", "fps_up", enabled=has_gif,
-                           font=self.font_label)
-
-        c.create_text(718, 520, anchor="w", fill=DIM, font=self.font_overline,
-                      text="GIF UPLOAD SIZE  ·  FEWER = FASTER")
-        for index, cap in enumerate(GIF_UPLOAD_CAPS):
-            bx1 = 718 + index * 143
-            label = f"Fast · {cap} frames" if cap == GIF_UPLOAD_CAPS[0] else f"Full · {cap} frames"
-            self._small_button(
-                c, (bx1, 534, bx1 + 135, 576), label, f"gif_cap:{cap}",
-                enabled=has_gif, active=self._gif_upload_cap == cap,
-                font=self.font_small,
-            )
-
-        c.create_line(42, 586, 996, 586, fill="#1B2C42")
+        # Status and transfer actions stay visible below the workspace. They
+        # live outside the lower card so the footer always fits a 1080p screen
+        # (including the window chrome and taskbar).
         status_text, status_color = self._draw_status_text(snapshot, busy=busy)
-        c.create_text(42, 603, anchor="w", text=self._shorten(status_text, 110), fill=status_color,
+        c.create_text(30, 784, anchor="w", text=self._shorten(status_text, 116), fill=status_color,
                       font=self.font_body)
-
         if busy:
             total = max(0, int(snapshot.get("total", 0)))
             done = max(0, min(total, int(snapshot.get("done", 0))))
-            rounded(c, 42, 620, 762, 629, 4.5, fill="#1A2A3D", outline="", width=0)
+            rounded(c, 30, 800, 822, 809, 4.5, fill="#1A2A3D", outline="", width=0)
             if total and done:
-                rounded(c, 42, 620, 42 + max(10, int(720 * done / total)), 629, 4.5,
+                rounded(c, 30, 800, 30 + max(10, int(792 * done / total)), 809, 4.5,
                         fill=ACCENT, outline="", width=0)
-            c.create_text(762, 624, anchor="e", text=f"{done} / {total} steps", fill=MUTED,
-                          font=self.font_small)
+            cancelling = bool(snapshot.get("cancelling"))
+            step_text = ("Stopping after the current packet…" if cancelling
+                         else f"{done} / {total} steps")
+            c.create_text(834, 805, anchor="w", text=step_text, fill=MUTED, font=self.font_small)
         else:
-            c.create_text(42, 630, anchor="w", fill=DIM, font=self.font_small,
-                          text="Nothing is sent while you adjust the preview. Press Send when you're happy with it.")
+            if has_source and not can_control and not self.app._is_connected():
+                hint = "Connect wired USB to send."
+            elif has_source and has_gif and not busy:
+                frames = len(self._animation.frames)
+                hint = f"{frames} frames to send · USB-C required. Nothing is sent until Send."
+            elif has_source:
+                hint = "Nothing is sent while you adjust. Press Send when you're happy with it."
+            else:
+                hint = "Local preview only · USB-C cable required for transfers."
+            c.create_text(30, 804, anchor="w", fill=DIM, font=self.font_small,
+                          text=self._shorten(hint, 130))
 
-        send_box = (804, 612, 996, 660)
+        send_box = (890, 774, 1050, 818)
         if busy:
             cancelling = bool(snapshot.get("cancelling"))
             is_gif = snapshot.get("action") == "upload_gif"
             cancel_enabled = not cancelling
-            rounded(
-                c, *send_box, 11,
-                fill="#34242A" if cancel_enabled else "#1B2533",
-                outline="#A76161" if cancel_enabled else "#263750", width=1,
-            )
+            rounded(c, *send_box, 10,
+                    fill="#34242A" if cancel_enabled else "#1B2533",
+                    outline="#A76161" if cancel_enabled else "#263750", width=1)
             cancel_label = "Cancelling…" if cancelling else (
                 "Cancel GIF transfer" if is_gif else "Cancel transfer"
             )
-            c.create_text(900, 636, text=cancel_label, fill="#FFE0DC" if cancel_enabled else MUTED,
+            c.create_text(970, 796, text=cancel_label, fill="#FFE0DC" if cancel_enabled else MUTED,
                           font=self.font_label)
             self._box("cancel_lcd", send_box, cancel_enabled)
-            hint = (
-                "Stopping after the current packet…" if cancelling
-                else "Stops cleanly between packets."
-            )
-            c.create_text(900, 675, text=hint, fill=DIM, font=self.font_small)
         else:
             send_enabled = bool(has_source and can_control)
-            rounded(c, *send_box, 11, fill=ACCENT if send_enabled else "#172536",
+            rounded(c, *send_box, 10, fill=ACCENT if send_enabled else "#172536",
                     outline="" if send_enabled else "#263750", width=1)
-            c.create_text(900, 636, text="Send to LCD", fill="#1A120B" if send_enabled else DIM,
+            c.create_text(970, 796, text="Send to LCD", fill="#1A120B" if send_enabled else DIM,
                           font=self.font_label)
             self._box("send", send_box, send_enabled)
-            c.create_text(900, 675, text="USB-C cable required for transfers.", fill=DIM,
-                          font=self.font_small)
-
-        # Footer.
-        if busy:
-            footer = "Transfer in progress — keep the USB-C cable connected."
-            footer_color = ACCENT
-        else:
-            footer = "LCD changes are saved on the keyboard. Your lighting profile is not modified."
-            footer_color = MUTED
-        c.create_text(30, 718, anchor="w", text=footer, fill=footer_color, font=self.font_small)
-        done_box = (896, 700, 1016, 740)
+        done_box = (1062, 774, 1156, 818)
         rounded(c, *done_box, 10, fill=ACCENT if not busy else "#344052", outline="")
-        c.create_text(956, 720, text="Done", fill="#1A120B" if not busy else DIM,
+        c.create_text(1109, 796, text="Done", fill="#1A120B" if not busy else DIM,
                       font=self.font_button)
         self._box("done", done_box, not busy)
 
@@ -966,10 +1668,21 @@ class LcdDialog:
         if len(self._anim_photos) != len(frames):
             self._anim_photos.clear()
             for frame in frames:
-                resized = frame.convert("RGB").resize(
+                decoded = lcd_image.from_rgb565(self._animation.pixels[len(self._anim_photos)])
+                resized = decoded.resize(
                     (SCREEN_W, SCREEN_H), Image.Resampling.NEAREST
                 )
                 self._anim_photos.append(ImageTk.PhotoImage(resized, master=self.window))
+        compares = self._animation.compare_frames
+        if len(self._anim_compare_photos) != len(compares):
+            self._anim_compare_photos.clear()
+            for frame in compares:
+                resized = frame.convert("RGB").resize(
+                    (COMPARE_W, COMPARE_H), Image.Resampling.NEAREST
+                )
+                self._anim_compare_photos.append(
+                    ImageTk.PhotoImage(resized, master=self.window)
+                )
         return self._anim_photos
 
     def _reset_animation_cache(self, *, keep_timer: bool = False) -> None:
@@ -982,9 +1695,12 @@ class LcdDialog:
         self._anim_origin = None
         self._anim_origin_index = 0
         self._anim_photos.clear()
+        self._anim_compare_photos.clear()
+        self._compare_photo = None
 
     def _schedule_animation(self, *, busy: bool) -> None:
-        if self._closed or busy or self._preview_page != "gif" or self._animation is None:
+        if (self._closed or busy or self._preview_paused
+                or self._preview_page != "gif" or self._animation is None):
             if self._anim_after_id is not None:
                 try:
                     self.window.after_cancel(self._anim_after_id)
@@ -1018,7 +1734,7 @@ class LcdDialog:
 
     def _advance_frame(self) -> None:
         self._anim_after_id = None
-        if self._closed or self.app.lcd_busy:
+        if self._closed or self.app.lcd_busy or self._preview_paused:
             return
         if self._preview_page != "gif" or self._animation is None:
             return
@@ -1037,6 +1753,22 @@ class LcdDialog:
             photos = self._animation_photos()
             self._photo = photos[self._frame_index]
             self.canvas.itemconfigure("lcd_photo", image=self._photo)
+            if self._anim_compare_photos:
+                self._compare_photo = self._anim_compare_photos[
+                    self._frame_index % len(self._anim_compare_photos)
+                ]
+                self.canvas.itemconfigure("lcd_compare_photo", image=self._compare_photo)
+            self.canvas.itemconfigure(
+                "lcd_frame_counter",
+                text=f"Frame {self._frame_index + 1} / {len(frames)}",
+            )
+            frame_indices = self._animation.frame_indices
+            if frame_indices:
+                source_index = frame_indices[self._frame_index % len(frame_indices)]
+                self.canvas.itemconfigure(
+                    "lcd_compare_detail",
+                    text=f"Source frame {source_index + 1} of {self._animation.source_frames}",
+                )
         except tk.TclError:
             return
         # Schedule against the same monotonic timeline instead of adding the
@@ -1064,6 +1796,12 @@ class LcdDialog:
             self._redraw()
             return
         self._closed = True
+        self._cancel_edit_reload()
+        # Keep a look chosen just before closing, even if its preview reload
+        # was still waiting for the slider debounce.
+        if self._source_path is not None:
+            self._remember_source(self._source_path)
+        self._flush_settings()
         self._reset_animation_cache()
         if self._home_after_id is not None:
             try:
