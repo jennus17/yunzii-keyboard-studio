@@ -1,8 +1,8 @@
-"""Preview-only keyboard display customisations.
+"""Preview-only keycap customisations.
 
-The B75 PRO MAX has no colour LCD that Light Studio can program. These options
-describe how the *on-screen* illustration is drawn; nothing in this module is
-sent to the keyboard or changed in firmware.
+The B75 PRO MAX's built-in status LCD is managed by its firmware and is not
+edited by Light Studio. These options describe how the *on-screen* keycaps are
+drawn; nothing in this module is sent to the keyboard or changed in firmware.
 """
 
 from __future__ import annotations

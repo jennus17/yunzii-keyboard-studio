@@ -582,7 +582,7 @@ class LightStudioApp:
             self._toast_after_id = None
         self._toast = None
 
-    # ---- preferences, display editor and system integration ----------------
+    # ---- preferences, preview keycap editor and system integration --------
 
     @property
     def tray_ready(self) -> bool:
@@ -1014,7 +1014,7 @@ class LightStudioApp:
 
         self._hit_header = []
         button_x = bx + 106 + 14
-        for label, action in (("Edit display", "edit_display"), ("Settings", "settings")):
+        for label, action in (("Customize keycaps", "edit_display"), ("Settings", "settings")):
             button_w = self._status_font.measure(label) + 26
             hovered = self._hover_action == action
             rounded(c, button_x, 35, button_x + button_w, 59, 8,

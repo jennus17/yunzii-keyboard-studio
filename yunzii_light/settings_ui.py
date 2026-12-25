@@ -141,26 +141,26 @@ class SettingsDialog:
                 self.toggle_boxes[key] = (24, y, WIDTH - 24, row_bottom)
             y += 66
 
-        # Keyboard display call-to-action.
+        # Preview keycap-editor call-to-action.
         card_top = y + 2
         card_bottom = card_top + 100
         rounded(c, 24, card_top, WIDTH - 24, card_bottom, 12,
                 fill="#101C2B", outline="#2B4059", width=1)
-        c.create_text(42, card_top + 17, text="KEYBOARD DISPLAY", anchor="w", fill=ACCENT,
+        c.create_text(42, card_top + 17, text="PREVIEW KEYCAPS", anchor="w", fill=ACCENT,
                       font=self.font_overline)
-        c.create_text(42, card_top + 38, text="Make the preview your own", anchor="w",
+        c.create_text(42, card_top + 38, text="Make the illustration your own", anchor="w",
                       fill=TEXT, font=self.font_label)
         display = self.app.settings.display
         custom_count = len(display.keys)
         if custom_count:
             summary = f"{custom_count} key{'s' if custom_count != 1 else ''} customized with a legend or keycap color."
         else:
-            summary = "Customize key legends and keycap colors without changing your LEDs."
+            summary = "Customize preview legends and colors — not your keyboard's LCD."
         c.create_text(42, card_top + 63, text=summary, anchor="w", fill=MUTED, font=self.font_small)
         self.editor_box = (WIDTH - 241, card_top + 27, WIDTH - 42, card_top + 73)
         ex1, ey1, ex2, ey2 = self.editor_box
         rounded(c, ex1, ey1, ex2, ey2, 10, fill="#2A211B", outline="#80522F", width=1.2)
-        c.create_text((ex1 + ex2) / 2, (ey1 + ey2) / 2, text="Open display editor  →",
+        c.create_text((ex1 + ex2) / 2, (ey1 + ey2) / 2, text="Open keycap editor  →",
                       fill="#FFC08F", font=self.font_button)
 
         # Footer.

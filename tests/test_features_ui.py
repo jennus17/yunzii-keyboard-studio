@@ -181,7 +181,37 @@ class FeatureUiTests(ui_helpers.TkTestCase):
             time.sleep(0.01)
         self.assertTrue(app._closing, "app should be closing")
 
-    # ----- dialogs and the display editor ----------------------------------
+    # ----- dialogs and the preview keycap editor ----------------------------
+
+    def test_preview_keycap_editor_has_clear_scope_and_does_not_claim_the_lcd(self):
+        app, _service = self.make_feature_demo()
+        self.assertIn("Customize keycaps", self.texts(app.canvas))
+        self.assertNotIn("Edit display", self.texts(app.canvas))
+        header = {name: (x1, y1, x2, y2) for x1, y1, x2, y2, name, _enabled in app._hit_header}
+        self.assertLessEqual(header["edit_display"][2], header["settings"][0],
+                             "the longer keycap-editor label must not overlap Settings")
+        self.assertLess(header["settings"][2], 800,
+                        "header buttons must leave room for the connection-status pill")
+
+        app.open_display_editor()
+        editor = app._display_editor
+        editor.window.withdraw()
+        self.assertEqual(editor.window.title(), "Customize keycaps — Yunzii Light Studio")
+        editor_text = " ".join(self.texts(editor.canvas))
+        self.assertIn("Customize keycaps", editor_text)
+        self.assertIn("keyboard's LCD", editor_text)
+        self.assertIn("NOT THE KEYBOARD LCD", editor_text)
+        self.assertNotIn("Keyboard display", editor_text)
+
+        app.open_settings()
+        dialog = app._settings_dialog
+        dialog.window.withdraw()
+        settings_text = " ".join(self.texts(dialog.canvas))
+        self.assertIn("PREVIEW KEYCAPS", settings_text)
+        self.assertIn("Make the illustration your own", settings_text)
+        self.assertIn("not your keyboard's LCD", settings_text)
+        self.assertIn("Open keycap editor", settings_text)
+        self.assertNotIn("Open display editor", settings_text)
 
     def test_header_buttons_open_reusable_dialogs_and_settings_opens_editor(self):
         app, _service = self.make_feature_demo()

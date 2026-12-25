@@ -2,9 +2,15 @@
 
 A focused Windows desktop app for the **YUNZII B75 PRO MAX** keyboard. Control
 the stock RGB lighting — 20 effects, color, brightness, and speed — and make
-the on-screen keyboard your own. Version 1.1 also adds the keyboard-display
-editor, notification-area controls, optional Windows startup, and a preview
-rotary knob that follows your Windows master volume.
+the on-screen keyboard illustration your own. Version 1.1 adds the preview
+keycap editor, notification-area controls, optional Windows startup, and a
+preview rotary knob that follows your Windows master volume.
+
+**The keyboard's built-in status LCD is separate.** The small screen between
+F12 and the volume knob — which shows battery, time/date, Caps Lock, connection
+and Windows/Mac mode information — is managed by the keyboard firmware. Light
+Studio does not edit or configure it. The preview keycap editor changes only
+the keyboard illustration on your PC.
 
 ![Yunzii Light Studio in demo mode](docs/demo.png)
 
@@ -24,7 +30,7 @@ Plug the keyboard in over USB-C, close any other VIA/QMK configurator that may
 be using the keyboard's raw HID interface, then start (or press **F5** in)
 Light Studio. No drivers, firmware flash, or administrator rights are needed.
 
-The preview’s display customizations and the Windows volume knob are desktop
+The preview’s keycap customizations and the Windows volume knob are desktop
 features only: they work even when no lighting-capable USB connection exists.
 
 ## Quick start
@@ -79,26 +85,27 @@ Changes apply live without being saved. If you unplug the keyboard or the
 connection is interrupted, the app keeps checking for it and reconnects
 automatically. **F5** asks it to look again immediately.
 
-### Make the keyboard illustration yours
+### Customize the preview keycaps
 
-Click **Edit display** at the top of the main window (it is also available
-inside **Settings**). Click any key in the illustration, type a new legend of
-up to 10 characters on one line, and optionally choose a keycap color from
-the palette. Leave the legend empty to hide it on that key. The preview
-updates as you type.
+Click **Customize keycaps** at the top of the main window (the same action is
+available inside **Settings** as **Open keycap editor**). Click any key in the
+illustration, type a new legend of up to 10 characters on one line, and
+optionally choose a keycap color from the palette. Leave the legend empty to
+hide it on that key. The illustration updates as you type.
 
 - **Clear this key** restores the selected key; **Reset all** restores the
   whole illustration.
-- Display changes are saved automatically and persist between launches. They
-  are stored per Windows user in
+- Keycap customizations are saved automatically and persist between launches.
+  They are stored per Windows user in
   `%APPDATA%\YunziiLightStudio\settings.json`.
 - **This is illustration-only.** Custom legends and keycap colors never
-  change the real LEDs, the lighting baseline, or anything saved on the
-  keyboard. Only **Save to keyboard** writes to the keyboard’s memory.
-- Demo mode keeps its display edits and settings in memory for that session,
+  change the keyboard's built-in status LCD, the real LEDs, the lighting
+  baseline, or anything saved on the keyboard. Only **Save to keyboard**
+  writes to the keyboard’s memory.
+- Demo mode keeps its keycap edits and settings in memory for that session,
   so experimenting cannot change your real saved preferences.
 
-![The keyboard display editor with a custom Q key](docs/display-editor.png)
+![The preview keycap editor with a custom Q key](docs/keycap-editor.png)
 
 ### Settings, the tray, startup, and volume
 
@@ -134,8 +141,8 @@ Open **Settings** from the main header or from the tray menu.
   paused.
 
 The tray menu contains **Open Light Studio** (also the icon’s default action),
-**Edit keyboard display…**, **Settings…**, and **Quit Light Studio**. The app
-needs a working notification area to stay resident; if tray startup fails it
+**Customize keycaps…**, **Settings…**, and **Quit Light Studio**. The app needs
+a working notification area to stay resident; if tray startup fails it
 continues as a normal window and closing still exits cleanly.
 
 ### A few useful details
@@ -155,15 +162,15 @@ continues as a normal window and closing still exits cleanly.
   one step below the position you released. This is expected.
 - The keyboard preview is an illustration, not a camera feed. It shows the
   selected effect and color approximately; individual LED diffusion, keycap
-  legends (except your display overrides), and exact animation timing will
+  legends (except your preview keycap overrides), and exact animation timing will
   differ on real hardware.
 - The 2.4G battery reading is best-effort. Some systems/dongles do not answer
   the battery query; the app then shows `BATTERY —` and still works normally.
 - Closing the app does not undo unsaved live changes. If you made changes and
   want the old stored look back, reopen the app, connect, and choose Discard.
   The app warns before exiting with unsaved non-demo changes. Discarding
-  lighting changes does not reset display or app preferences.
-- Your settings file can be removed to restore defaults. The display editor’s
+  lighting changes does not reset keycap or app preferences.
+- Your settings file can be removed to restore defaults. The keycap editor’s
   **Reset all** or **Clear this key** only resets the illustration, not the
   tray, startup, or volume preferences.
 
@@ -185,7 +192,7 @@ On the development machine:
   changes, restored the starting look, and received a save acknowledgement.
   The service auto-connection used by the packaged app was also exercised
   against that keyboard.
-- The **v1.1 display editor, settings persistence, tray/menu lifecycle,
+- The **v1.1 preview keycap editor, settings persistence, tray/menu lifecycle,
   Windows startup registration, and Windows volume adapter** are covered by
   the test suite; the Windows startup test round-trips a real entry under a
   separate test value name, and the source UI was rendered and inspected.
@@ -193,6 +200,9 @@ On the development machine:
   wired keyboard: it read the lighting state over USB, displayed the live
   20% Windows master-volume reading on the preview knob, and closing its
   window hid it to the tray while the process stayed resident.
+- **v1.1.1** renames the preview-only feature to **Customize keycaps** and
+  labels it clearly as separate from the keyboard's built-in status LCD.
+  The packaged build is checked for the updated label and version.
 
 Only the B75 PRO MAX’s stock lighting was targeted. Reflashed firmware, other
 YUNZII models, vendor RGB desktop software protocols, Bluetooth lighting, and
@@ -211,7 +221,8 @@ rests and the preview reports the volume as unavailable.
 | “HID support is unavailable” | Reinstall the packaged app, or from source run `python -m pip install -r requirements.txt`. |
 | Pattern changed but colors look the same | Select a color-aware mode such as **Solid color** or **Breathing**, raise **Brightness**, and try a saturated color. Some effects ignore hue. |
 | Saved look did not survive a power cycle | Press **Save to keyboard** while connected and wait for the saved confirmation. Plain live changes are not persistent. |
-| Custom key legend or color does not appear on the physical keyboard | That is expected: the display editor customizes only the on-screen illustration. Lighting is controlled separately. |
+| Custom key legend or color does not appear on the physical keyboard | That is expected: the preview keycap editor customizes only the on-screen illustration. Lighting is controlled separately. |
+| I want to change the time, date, battery or mode shown on the keyboard's built-in LCD | Light Studio does not edit or configure that status LCD; it is managed by the keyboard firmware. Refer to Yunzii's keyboard manual for its built-in display controls. |
 | No tray icon after closing the window | Check the hidden-icons overflow in the notification area. If the tray could not start, the app closes normally instead of living hidden. Use **Open Light Studio** from the tray menu, or launch with `--minimized` only once the tray is working. |
 | The knob rests or says “WINDOWS VOLUME · unavailable” | Windows did not provide a default audio output reading. Check the output device/audio service. The app still controls the keyboard lighting normally. |
 | Start with Windows does not find the app after moving the executable | Re-enable **Start with Windows** from the executable’s new location so the Run entry points at it. |
@@ -220,7 +231,7 @@ rests and the preview reports the volume as unavailable.
 
 ```powershell
 python -m pip install -r requirements-dev.txt
-python -m unittest discover -s tests -t . -v    # 86 tests
+python -m unittest discover -s tests -t . -v    # 87 tests
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
 
@@ -241,7 +252,7 @@ non-Windows fallbacks are non-fatal.
 | `yunzii_light/layout.py` | Physical B75 PRO MAX key layout |
 | `yunzii_light/app.py` | Tkinter interface and interaction logic, tray and volume lifecycle |
 | `yunzii_light/display.py` | Preview-only key legend/keycap color overrides and normalization |
-| `yunzii_light/display_editor.py` | Keyboard display editor window |
+| `yunzii_light/display_editor.py` | Preview keycap editor window (named "Customize keycaps" in the UI) |
 | `yunzii_light/settings.py` | Per-user preferences and atomic JSON store |
 | `yunzii_light/settings_ui.py` | Settings window |
 | `yunzii_light/startup.py` | HKCU Run registration and startup command builder |

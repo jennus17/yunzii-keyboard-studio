@@ -56,7 +56,7 @@ class TrayIcon:
 
         return Menu(
             MenuItem("Open Light Studio", action("show"), default=True),
-            MenuItem("Edit keyboard display\u2026", action("editor")),
+            MenuItem("Customize keycaps\u2026", action("editor")),
             MenuItem("Settings\u2026", action("settings")),
             Menu.SEPARATOR,
             MenuItem("Quit Light Studio", action("quit")),

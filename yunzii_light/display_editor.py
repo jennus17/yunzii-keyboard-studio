@@ -1,8 +1,8 @@
-"""Visual keyboard-display editor.
+"""Preview keycap editor.
 
 Click a key in the illustration to change its legend and keycap colour. These
-are presentation settings only: they never change the keyboard's LEDs or the
-lighting values sent over USB.
+are presentation settings only: they never change the keyboard's status LCD,
+LEDs, or the lighting values sent over USB.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ DETAIL_BOTTOM = 675.0
 
 
 class DisplayEditor:
-    """Non-blocking editor window bound to the app's shared display settings."""
+    """Non-blocking preview keycap editor; internals retain the legacy name."""
 
     def __init__(self, parent: tk.Misc, app: Any, *, on_close: Callable[[Any], None] | None = None) -> None:
         self.parent = parent
@@ -51,7 +51,7 @@ class DisplayEditor:
 
         self.window = tk.Toplevel(parent)
         self.window.withdraw()
-        self.window.title("Edit keyboard display — Yunzii Light Studio")
+        self.window.title("Customize keycaps — Yunzii Light Studio")
         self.window.configure(bg=BG)
         self.window.resizable(False, False)
         self.window.transient(parent)
@@ -128,10 +128,10 @@ class DisplayEditor:
     def _draw_static(self) -> None:
         c = self.canvas
         rounded(c, 29, 20, 34, 46, 2.5, fill=ACCENT)
-        c.create_text(47, 15, text="Keyboard display", anchor="nw", fill=TEXT, font=self.font_title)
-        c.create_text(48, 53, text="Customize how the keycaps look in your preview. Your keyboard's LEDs and saved lighting stay untouched.",
+        c.create_text(47, 15, text="Customize keycaps", anchor="nw", fill=TEXT, font=self.font_title)
+        c.create_text(48, 53, text="Edit the keycaps in the illustration. Your keyboard's LCD, LEDs and saved lighting stay untouched.",
                       anchor="nw", fill=MUTED, font=self.font_body)
-        c.create_text(WIDTH - 28, 34, text="ILLUSTRATION ONLY", anchor="e", fill=DIM, font=self.font_overline)
+        c.create_text(WIDTH - 28, 34, text="PREVIEW ONLY  ·  NOT THE KEYBOARD LCD", anchor="e", fill=DIM, font=self.font_overline)
 
         rounded(c, 24, PREVIEW_TOP, WIDTH - 24, PREVIEW_BOTTOM, 14, fill=PANEL, outline=EDGE, width=1)
         rounded(c, 24, DETAIL_TOP, WIDTH - 24, DETAIL_BOTTOM, 14, fill=DETAIL, outline=EDGE, width=1)

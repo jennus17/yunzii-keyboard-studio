@@ -544,7 +544,7 @@ class TrayTests(unittest.TestCase):
         entries = [item for item in icon.menu.items if item is not Menu.SEPARATOR]
         self.assertEqual(
             [item.text for item in entries],
-            ["Open Light Studio", "Edit keyboard display…", "Settings…", "Quit Light Studio"],
+            ["Open Light Studio", "Customize keycaps…", "Settings…", "Quit Light Studio"],
         )
         self.assertEqual([item.default for item in entries], [True, False, False, False])
         for item in entries:
