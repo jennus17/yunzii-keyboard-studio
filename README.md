@@ -15,10 +15,12 @@ shortcuts**.
 - Painting follows the **actual visible keycap** under the pointer, including
   its rounded corners. Gaps and the outer margin no longer select a neighbour,
   and fast drags fill in every key crossed between mouse events.
-- A cable alone is not enough if the keyboard is still using its 2.4G receiver.
-  Keyboard Studio now detects that state and says **Wired mode needed** with
-  instructions to switch the keyboard to USB/wired mode. It reconnects
-  automatically when you do.
+- On the current hybrid firmware, a cable alone is not enough if the keyboard
+  is still set to its 2.4G connection. Keyboard Studio detects that state and
+  says **Wired mode needed** instead of reporting a generic timeout. This is a
+  requirement of our QMK/VIA app, not a claim about Yunzii's original software,
+  which uses a different control path. It reconnects automatically when you
+  switch the keyboard to USB/wired mode.
 - The [firmware guide](firmware/yunzii-b75-pro-max-hybrid-v1.0.0/README.md) was
   rewritten as a start-to-finish flashing walkthrough with hardware status,
   checksum verification, recovery notes, and current screenshots.
@@ -55,15 +57,25 @@ simulated LCD and per-key lighting. Nothing on real hardware changes.*
 
 ## First, the important connection bit
 
-**Changing the lighting or the keyboard LCD requires a USB-C data cable to the
-PC *and* the keyboard set to USB/wired mode.** A cable plugged in while the
-keyboard is still connected over 2.4G (or Bluetooth) does not expose its wired
-control interface: the board keeps using its wireless connection. The stock
-firmware does not accept these controls through the 2.4 GHz dongle or
-Bluetooth.
+**For Keyboard Studio on stock firmware or hybrid v1.0.0, changing the lighting
+or LCD requires a USB-C data cable to the PC *and* the keyboard set to
+USB/wired mode.** In 2.4G or Bluetooth mode, that hybrid firmware keeps using
+its wireless interface and does not answer VIA lighting requests on the cable.
+Keyboard Studio does not emulate Yunzii's original software and does not
+implement its 2.4G control path.
 
-If a cable is attached while the 2.4G receiver is still active, Keyboard
-Studio now shows **Wired mode needed** instead of blaming a broken lighting
+Yunzii's original software reportedly can change the lighting over the
+connected cable without moving the keyboard out of 2.4G mode. That is a useful
+distinction: **the "Wired mode needed" message explains this app's QMK/VIA
+firmware, not the capability of the original Yunzii software.** We have not
+reverse-engineered Yunzii's protocol. A separate, **untested**
+[auto-USB test firmware](firmware/yunzii-b75-pro-max-hybrid-v1.0.1-test/README.md)
+was built to let our app work with the switch left on 2.4G by selecting USB
+whenever the cable is attached. It has not yet been confirmed on hardware; use
+only the tested v1.0.0 instructions unless you are deliberately testing it.
+
+If a cable is attached while hybrid v1.0.0 is still in 2.4G mode, Keyboard
+Studio shows **Wired mode needed** instead of blaming a broken lighting
 interface. Switch the keyboard to USB/wired mode using its mode switch or
 shortcut, then press **Try again** if needed. Once the keyboard is in wired
 mode, Keyboard Studio connects automatically.
@@ -211,8 +223,11 @@ editor instead. Pick any of the 20 ordinary patterns to leave the custom look;
 the saved mix stays available in the library so you can come back to it.
 Editing is a draft until you save; **Done** asks before closing with unsaved
 edits, and **Discard edits** returns to the last loaded or saved mix without
-changing the keyboard. Saving needs USB-C **and wired mode**; a cable attached
-while the 2.4G receiver is active is not enough. The dongle stays read-only.
+changing the keyboard. With hybrid v1.0.0, saving needs USB-C **and wired
+mode**; a cable attached while the 2.4G receiver is active is not enough for
+that firmware. The dongle stays read-only. See the
+[experimental auto-USB candidate](firmware/yunzii-b75-pro-max-hybrid-v1.0.1-test/README.md)
+for the untested cable-preference build.
 The preview is an illustration: LED diffusion on the real board can make it
 look different.
 
@@ -425,10 +440,13 @@ On the development machine:
   than changing this keyboard's bindings.
 - When only the **2.4G receiver** (`056D:C077`) is attached, Keyboard Studio
   enumerates it, shows its read-only battery status, and clearly directs you to
-  USB-C and wired mode. 2.4G and Bluetooth lighting/LCD commands are out of
-  scope. The v1.8 **Wired mode needed** branch for a cable attached while 2.4G
-  is active is covered by simulated HID, service, and Tk UI tests; it has not
-  been re-tested physically across every keyboard mode-switch method.
+  USB-C and wired mode. Wireless lighting/LCD commands are not implemented in
+  Keyboard Studio; Yunzii's original software uses a different control path
+  and should not be judged by this app's limitation. The v1.8 **Wired mode
+  needed** branch for a cable attached while hybrid v1.0.0 is in 2.4G mode is
+  covered by simulated HID, service, and Tk UI tests; it has not been re-tested
+  physically across every keyboard mode-switch method. The separate v1.0.1
+  auto-USB candidate is compiled but has not been hardware-tested.
 - The **LCD customizer, settings persistence, tray/menu lifecycle, Windows
   startup registration, volume adapter, and packaged image preparation** are
   covered by the automated test suite. Windows startup is tested with a real
@@ -489,7 +507,7 @@ preview reports volume as unavailable.
 | What you see | What to try |
 | --- | --- |
 | “Connect via USB-C to customize” while the dongle is attached | This is expected: the wireless receiver cannot change lighting or the LCD. Plug in a USB-C **data** cable and switch the keyboard to **USB/wired mode**, not 2.4G or Bluetooth. |
-| **“WIRED MODE NEEDED”** while a cable is attached | The keyboard is still using its 2.4G connection; the cable alone has not switched it. Use its physical mode switch or the documented Fn/mode shortcut to select USB/wired mode. Keep the cable attached and press **Try again** if it does not connect automatically. |
+| **“WIRED MODE NEEDED”** while a cable is attached | The keyboard is still using its 2.4G connection with hybrid v1.0.0; the cable alone has not switched *that firmware* to USB. The original Yunzii software uses a different control path. Use the physical mode switch or documented Fn/mode shortcut to select USB/wired mode for our app. Keep the cable attached and press **Try again** if it does not connect automatically. |
 | “Looking for a compatible wired keyboard…” with a cable attached | Try another USB port/cable, make sure the keyboard is in USB/wired mode, close other VIA/QMK or Yunzii web tools, and press **F5**. |
 | “Found a lighting interface, but it did not answer” | Another program may hold the raw HID channel; close it, disconnect/reconnect, press **F5**. If the 2.4G receiver is also online, first switch the keyboard from 2.4G to wired mode as above. Alternatively the keyboard's firmware may not match this app's supported variants. |
 | “HID support isn’t installed” | Use the latest packaged app (v1.6.1 or newer; v1.8.0 recommended). If running from source, use a clean virtual environment and run `python -m pip install -r requirements.txt`; don’t install the unrelated legacy `hid` package alongside `hidapi`. |

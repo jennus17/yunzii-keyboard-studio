@@ -66,9 +66,15 @@ the correct official B75 PRO MAX firmware from Yunzii support before flashing.
    Interrupting a flash can leave the keyboard needing bootloader recovery.
 6. **Reconnect in wired mode.** Unplug and reconnect the USB-C cable. Set the
    keyboard's physical switch or mode shortcut to **USB / wired mode**, not
-   2.4G or Bluetooth. A cable attached while the keyboard is still using 2.4G
-   does not expose the wired lighting interface; Keyboard Studio will show its
-   **Wired mode needed** message in that situation.
+   2.4G or Bluetooth. This v1.0.0 firmware chooses its mode from that switch,
+   so with the switch still on 2.4G it does not answer VIA lighting requests
+   on the cable; Keyboard Studio will show its **Wired mode needed** message.
+   That is a limitation of this QMK firmware, not proof of how Yunzii's
+   original software works: the original software uses a different control
+   path and can behave differently in this state. An
+   [auto-USB test candidate](../yunzii-b75-pro-max-hybrid-v1.0.1-test/README.md)
+   exists to test wiring USB whenever the cable is attached, but it has not
+   been tested on hardware yet.
 7. **Verify in Keyboard Studio.** Open Keyboard Studio v1.8 or newer and wait
    for the wired connection. Open **Per-key colors**. The upper-right badge must
    read **HYBRID FIRMWARE · 85 LEDS** in green. A stock/read-only badge means
