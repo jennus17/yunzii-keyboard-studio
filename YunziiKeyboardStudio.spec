@@ -38,7 +38,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="YunziiLightStudio",
+    name="YunziiKeyboardStudio",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

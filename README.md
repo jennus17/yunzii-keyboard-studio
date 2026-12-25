@@ -36,21 +36,21 @@ rights are needed.
 
 ## Quick start
 
-Run **`dist/YunziiLightStudio.exe`** — a self-contained, single-file Windows
+Run **`dist/YunziiKeyboardStudio.exe`** — a self-contained, single-file Windows
 build. The executable is not code-signed, so SmartScreen may show a warning
 the first time; only run it if you trust this local build.
 
 Want to look around without a keyboard attached? Run:
 
 ```powershell
-.\dist\YunziiLightStudio.exe --demo
+.\dist\YunziiKeyboardStudio.exe --demo
 ```
 
 Demo mode never opens USB/HID devices, never writes real settings or the
 Windows startup registry entry, and never changes hardware. Its LCD upload,
 clock sync, page change, and delete controls run against a simulated service.
 Starting with `--minimized` opens straight to the notification area when the
-tray is available; for example: `.\dist\YunziiLightStudio.exe --demo --minimized`.
+tray is available; for example: `.\dist\YunziiKeyboardStudio.exe --demo --minimized`.
 
 ### Run from source
 
@@ -274,8 +274,11 @@ On the development machine:
   covered by the automated test suite. Windows startup is tested with a real
   per-user registry entry under a separate test value name; the settings,
   startup, and volume interactions have also been rendered in the GUI.
-- The single-file v1.4.0 executable is built with PyInstaller and smoke-tested.
-  Version 1.4 adds GIF cancellation, the real Clear stored GIF command,
+- The single-file v1.4.1 executable (`YunziiKeyboardStudio.exe`) is built with
+  PyInstaller and smoke-tested. Version 1.4.1 renames the project repository
+  and executable; existing settings and startup entries still use the
+  `YunziiLightStudio` internal name so they carry over. Version 1.4 adds GIF
+  cancellation, the real Clear stored GIF command,
   screen-specific quick actions, and the Fast/Full GIF upload sizes. Version
   1.3 added the real Fn shortcut editor and preview page behavior from 1.2.1,
   along with the LCD customization from 1.2 and the tray, startup, and volume
@@ -321,7 +324,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
 
 The build script runs all tests, then builds the one-file Windows executable
-to `dist/YunziiLightStudio.exe`. The desktop integrations are Windows features
+to `dist/YunziiKeyboardStudio.exe`. The desktop integrations are Windows features
 (system tray, registry startup, Windows master volume); their non-Windows
 fallbacks are non-fatal.
 
@@ -348,7 +351,7 @@ fallbacks are non-fatal.
 | `yunzii_light/tray.py` | `pystray` wrapper; menu callbacks enqueue work for Tk |
 | `yunzii_light/volume.py` | Read-only Windows default playback master volume adapter |
 | `tests/` | Protocol, LCD, image, color, service, settings, desktop integration, and UI tests |
-| `scripts/build.ps1`, `YunziiLightStudio.spec` | Reproducible PyInstaller build |
+| `scripts/build.ps1`, `YunziiKeyboardStudio.spec` | Reproducible PyInstaller build |
 | `THIRD_PARTY_NOTICES.md` | LCD protocol attribution and MIT license notice |
 
 ### Protocol summary

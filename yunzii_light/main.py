@@ -58,7 +58,7 @@ def _load_icon(root: tk.Tk) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="yunzii-light-studio",
+        prog="yunzii-keyboard-studio",
         description="Control the colors and patterns of a YUNZII B75 PRO MAX keyboard.",
     )
     parser.add_argument(

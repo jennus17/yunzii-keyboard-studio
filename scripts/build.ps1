@@ -11,12 +11,12 @@ if (-not $SkipTests) {
     }
 }
 
-& python -m PyInstaller --noconfirm --clean --workpath build\pyinstaller YunziiLightStudio.spec
+& python -m PyInstaller --noconfirm --clean --workpath build\pyinstaller YunziiKeyboardStudio.spec
 if ($LASTEXITCODE -ne 0) {
     throw "PyInstaller failed."
 }
 
-$Exe = Join-Path $ProjectRoot "dist\YunziiLightStudio.exe"
+$Exe = Join-Path $ProjectRoot "dist\YunziiKeyboardStudio.exe"
 if (-not (Test-Path $Exe)) {
     throw "Build finished without producing $Exe"
 }
