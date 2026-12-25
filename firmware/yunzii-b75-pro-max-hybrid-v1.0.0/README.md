@@ -71,10 +71,9 @@ the correct official B75 PRO MAX firmware from Yunzii support before flashing.
    on the cable; Keyboard Studio will show its **Wired mode needed** message.
    That is a limitation of this QMK firmware, not proof of how Yunzii's
    original software works: the original software uses a different control
-   path and can behave differently in this state. An
-   [auto-USB test candidate](../yunzii-b75-pro-max-hybrid-v1.0.1-test/README.md)
-   exists to test wiring USB whenever the cable is attached, but it has not
-   been tested on hardware yet.
+   path and can behave differently in this state. If you want the cable to
+   select wired USB automatically while the switch stays on 2.4G, use the
+   [newer, hardware-confirmed v1.0.1 firmware](../yunzii-b75-pro-max-hybrid-v1.0.1/README.md).
 7. **Verify in Keyboard Studio.** Open Keyboard Studio v1.8 or newer and wait
    for the wired connection. Open **Per-key colors**. The upper-right badge must
    read **HYBRID FIRMWARE · 85 LEDS** in green. A stock/read-only badge means

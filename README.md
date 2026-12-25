@@ -15,15 +15,17 @@ shortcuts**.
 - Painting follows the **actual visible keycap** under the pointer, including
   its rounded corners. Gaps and the outer margin no longer select a neighbour,
   and fast drags fill in every key crossed between mouse events.
-- On the current hybrid firmware, a cable alone is not enough if the keyboard
-  is still set to its 2.4G connection. Keyboard Studio detects that state and
-  says **Wired mode needed** instead of reporting a generic timeout. This is a
-  requirement of our QMK/VIA app, not a claim about Yunzii's original software,
-  which uses a different control path. It reconnects automatically when you
-  switch the keyboard to USB/wired mode.
-- The [firmware guide](firmware/yunzii-b75-pro-max-hybrid-v1.0.0/README.md) was
-  rewritten as a start-to-finish flashing walkthrough with hardware status,
-  checksum verification, recovery notes, and current screenshots.
+- **Hybrid firmware v1.0.1 is available:** plugging in the USB-C cable now
+  selects wired USB automatically even when the physical switch stays on 2.4G.
+  It was flashed and confirmed working on a B75 PRO MAX with the switch left
+  on 2.4G. See the [v1.0.1 step-by-step firmware guide](firmware/yunzii-b75-pro-max-hybrid-v1.0.1/README.md),
+  including its trade-off: wired USB is used, and wireless output pauses,
+  whenever the cable is attached.
+- On hybrid v1.0.0, a cable alone is not enough while the keyboard remains set
+  to its 2.4G connection. Keyboard Studio detects that state and says
+  **Wired mode needed**. This is a requirement of that QMK/VIA firmware, not a
+  claim about Yunzii's original software, which uses a different control path.
+  It reconnects automatically when you switch the keyboard to USB/wired mode.
 
 Version 1.7 introduced the **Paint** brush for clicking or dragging across
 keys, **Fill all keys**, and **12 quick palettes** — Aurora, Sunset, Lagoon,
@@ -68,11 +70,16 @@ Yunzii's original software reportedly can change the lighting over the
 connected cable without moving the keyboard out of 2.4G mode. That is a useful
 distinction: **the "Wired mode needed" message explains this app's QMK/VIA
 firmware, not the capability of the original Yunzii software.** We have not
-reverse-engineered Yunzii's protocol. A separate, **untested**
-[auto-USB test firmware](firmware/yunzii-b75-pro-max-hybrid-v1.0.1-test/README.md)
-was built to let our app work with the switch left on 2.4G by selecting USB
-whenever the cable is attached. It has not yet been confirmed on hardware; use
-only the tested v1.0.0 instructions unless you are deliberately testing it.
+reverse-engineered Yunzii's protocol.
+
+**With [hybrid firmware v1.0.1](firmware/yunzii-b75-pro-max-hybrid-v1.0.1/README.md),
+our QMK/VIA app now works with the switch left on 2.4G.** Attaching the USB-C
+cable selects wired USB automatically; this was flashed and confirmed working
+on hardware. Code-wise, the board's existing `PLUG_IN` signal takes priority
+over the wireless switch pins. Remove the cable to return to the
+switch-selected wireless mode. While the cable is attached the keyboard uses
+wired USB and stops 2.4G/Bluetooth output, so charging on a cable while typing
+wirelessly still requires v1.0.0.
 
 If a cable is attached while hybrid v1.0.0 is still in 2.4G mode, Keyboard
 Studio shows **Wired mode needed** instead of blaming a broken lighting
@@ -165,18 +172,22 @@ keyboard's 85 addressable LEDs (Enter and left Shift each use two LEDs).
 **Stock firmware does not expose per-key color memory.** On a stock keyboard
 the window opens with a `STOCK FIRMWARE · READ ONLY` notice and cannot save
 anything. It never pretends to paint keys that the firmware cannot address.
-The optional hybrid firmware build is in
-[`firmware/yunzii-b75-pro-max-hybrid-v1.0.0`](firmware/yunzii-b75-pro-max-hybrid-v1.0.0).
-It compiles cleanly and has unit/protocol coverage. Bring-up on one physical
-B75 PRO MAX confirmed the USB connection, VIA `0x0009`, the hybrid capability
-probe, readback of the 85-LED buffer, and real per-key output. Saving and
+The latest optional hybrid firmware is
+[`firmware/yunzii-b75-pro-max-hybrid-v1.0.1`](firmware/yunzii-b75-pro-max-hybrid-v1.0.1/README.md),
+which adds automatic wired USB selection with the cable attached. The earlier
+[v1.0.0 bundle](firmware/yunzii-b75-pro-max-hybrid-v1.0.0/README.md) remains
+available if you need wireless output while charging. Both compile cleanly and
+have unit/protocol coverage. Bring-up on one physical B75 PRO MAX confirmed the
+USB connection, VIA `0x0009`, the hybrid capability probe, readback of the
+85-LED buffer, and real per-key output. The v1.0.1 auto-USB behaviour was then
+flashed and confirmed working with the switch left on 2.4G. Saving and
 restoring across a power cycle have unit coverage but still need confirmation
 on your board. Flashing is optional, third-party, and at your own risk; read
-the [step-by-step flashing guide and recovery notes](firmware/yunzii-b75-pro-max-hybrid-v1.0.0/README.md#flash-it-step-by-step)
+the [step-by-step v1.0.1 flashing guide and recovery notes](firmware/yunzii-b75-pro-max-hybrid-v1.0.1/README.md#flash-it-step-by-step)
 first. If you install it, the window identifies it with a green
 `HYBRID FIRMWARE · 85 LEDS` badge.
 
-![Illustrated three-step firmware guide: enter STM32 DFU, flash the .bin in QMK Toolbox, verify the green hybrid badge](docs/firmware-guide.png)
+![Illustrated three-step v1.0.1 firmware guide: enter STM32 DFU, flash the .bin in QMK Toolbox, then plug in with the switch on 2.4G and verify the green hybrid badge](docs/firmware-guide-v1.0.1.png)
 
 With a detected hybrid keyboard:
 
@@ -223,11 +234,11 @@ editor instead. Pick any of the 20 ordinary patterns to leave the custom look;
 the saved mix stays available in the library so you can come back to it.
 Editing is a draft until you save; **Done** asks before closing with unsaved
 edits, and **Discard edits** returns to the last loaded or saved mix without
-changing the keyboard. With hybrid v1.0.0, saving needs USB-C **and wired
-mode**; a cable attached while the 2.4G receiver is active is not enough for
-that firmware. The dongle stays read-only. See the
-[experimental auto-USB candidate](firmware/yunzii-b75-pro-max-hybrid-v1.0.1-test/README.md)
-for the untested cable-preference build.
+changing the keyboard. With hybrid v1.0.1, saving uses wired USB automatically
+whenever the cable is attached, even with the switch left on 2.4G. With hybrid
+v1.0.0, saving instead needs USB-C **and wired mode**; a cable attached while
+the 2.4G receiver is active is not enough for that firmware. The dongle stays
+read-only. See the [v1.0.1 firmware guide](firmware/yunzii-b75-pro-max-hybrid-v1.0.1/README.md).
 The preview is an illustration: LED diffusion on the real board can make it
 look different.
 
@@ -445,8 +456,12 @@ On the development machine:
   and should not be judged by this app's limitation. The v1.8 **Wired mode
   needed** branch for a cable attached while hybrid v1.0.0 is in 2.4G mode is
   covered by simulated HID, service, and Tk UI tests; it has not been re-tested
-  physically across every keyboard mode-switch method. The separate v1.0.1
-  auto-USB candidate is compiled but has not been hardware-tested.
+  physically across every keyboard mode-switch method. Hybrid **v1.0.1** was
+  then flashed to the physical keyboard: with the cable attached and the switch
+  left on 2.4G, it was confirmed working without a manual mode change. v1.0.1
+  gives cable presence priority over the wireless mode pins; wireless output is
+  intentionally stopped while the cable is attached. That is a hardware
+  confirmation from one board, not a guarantee for every unit.
 - The **LCD customizer, settings persistence, tray/menu lifecycle, Windows
   startup registration, volume adapter, and packaged image preparation** are
   covered by the automated test suite. Windows startup is tested with a real
